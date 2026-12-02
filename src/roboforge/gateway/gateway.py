@@ -141,23 +141,37 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 _provider = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
 
 
-def _provider_post(payload: dict, api_key: str, timeout_s: float = 300.0):
-    req = urllib.request.Request(
-        PROVIDER_BASE + "/chat/completions",
-        data=json.dumps(payload).encode(),
-        method="POST",
-        headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
-    )
+def _provider_post(payload: dict, api_key: str, timeout_s: float = 300.0,
+                   retries: int = 6, backoff_s: float = 30.0):
+    """Forward one completion; retry 429 with backoff (the provider enforces RPM
+    limits; 429 responses carry no usage so retries cost nothing). 429s are
+    transparent to the planner — it just sees a slower reply."""
     t0 = time.time()
-    try:
-        with _provider.open(req, timeout=timeout_s) as resp:
-            body = resp.read().decode()
-            return resp.status, json.loads(body), None, round(time.time() - t0, 3)
-    except urllib.error.HTTPError as e:
-        body = e.read().decode(errors="replace")[:4000]
-        return e.code, None, body.replace(api_key, "[redacted]"), round(time.time() - t0, 3)
-    except Exception as e:  # noqa: BLE001
-        return None, None, f"{type(e).__name__}: {e}", round(time.time() - t0, 3)
+    last = (None, None, None, 0.0)
+    for attempt in range(retries + 1):
+        req = urllib.request.Request(
+            PROVIDER_BASE + "/chat/completions",
+            data=json.dumps(payload).encode(),
+            method="POST",
+            headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+        )
+        try:
+            with _provider.open(req, timeout=timeout_s) as resp:
+                body = resp.read().decode()
+                return resp.status, json.loads(body), None, round(time.time() - t0, 3)
+        except urllib.error.HTTPError as e:
+            body = e.read().decode(errors="replace")[:4000]
+            last = (e.code, None, body.replace(api_key, "[redacted]"), round(time.time() - t0, 3))
+            if e.code == 429 and attempt < retries:
+                wait = backoff_s * (attempt + 1)
+                print(f"[gateway] 429 rate limited; retry {attempt + 2}/{retries + 1} "
+                      f"after {wait:.0f}s", flush=True)
+                time.sleep(wait)
+                continue
+            return last
+        except Exception as e:  # noqa: BLE001
+            return None, None, f"{type(e).__name__}: {e}", round(time.time() - t0, 3)
+    return last
 
 
 @app.get("/healthz", response_class=PlainTextResponse)

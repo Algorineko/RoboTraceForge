@@ -187,7 +187,9 @@ def run_teacher_episode(task_id: str, init_id: int, gpu: int) -> dict:
         return STATE.snapshot()
 
 
-def _wait_healthz(port: int, proc: subprocess.Popen, timeout_s: float = 20.0) -> None:
+def _wait_healthz(port: int, proc: subprocess.Popen, timeout_s: float = 90.0) -> None:
+    # 90 s: a cold fastapi import under load can exceed 20 s (observed on the
+    # main host while other jobs were running)
     deadline = time.monotonic() + timeout_s
     local = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     while time.monotonic() < deadline:

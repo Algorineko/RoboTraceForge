@@ -1,6 +1,15 @@
 # Progress
 
-## P1 — recorded Qwen validation on LIBERO-PRO (2026-12-02)
+## P1 — first recorded teacher episode SOLVED (2026-12-02, main GPU host)
+
+`runs/teacher_live_20261202T142745Z/`: teacher `qwen/qwen3.8-flash-next` (via the
+recording gateway) drove RPent on `libero_spatial_task/0` seed 45 (val init) and the
+simulator verdict is **solved=true, success_rate 1.0** (eval report in the run dir).
+**30 planner turns recorded, 30/30 OK, all with native tool_calls, 220 camera images
+(94 MB), 0.89 CNY, ~27 s/turn.** A first attempt (T142504Z) failed at turn 9 on the
+provider's RPM limit — the gateway now retries 429 with backoff transparently.
+
+## P1 — recorded Qwen validation pilot (2026-12-02, validation host)
 
 On spatial task 0, validation init 45, Qwen received simulated camera frames,
 called segmentation and robot tools, and received feedback from move_to,
@@ -17,9 +26,18 @@ Raw recordings remain in ignored `runs/`. The logs also show the teacher
 sometimes supplied strings for numeric or array arguments; the tool reported
 those errors and the original responses were preserved.
 
-## P0 — real LIBERO-PRO environment verified (2026-12-02)
+## P0 — real LIBERO-PRO environment verified (both hosts, 2026-12-02)
 
-The pinned, patched RPent ran on one Linux GPU with the existing LIBERO-PRO
+Main GPU host (`runs/p0-real-20261202T141353Z/`, `reports/p0.md`): real EGL
+reset / 1024² depth render / step / chunk_step with real observations, fixed-init
+determinism (same seed ⇒ privileged raw state byte-identical across processes,
+30 state keys, 0.0 max diff; rendered images differ only at rasterization edges),
+pi0.5 executor + SAM3 perception services ready. ≈2.5 GPU·h bring-up
+(checkpoints 7.0G pi0.5 + 3.45G sam3.pt; LIBERO-PRO assets + base scene XMLs;
+torch pinned 2.11.0+cu128; rpent-openpi 0.2.2; patches applied, write-tree
+c2cc16ec…). Reproduce: `bash scripts/p0_env_check.sh`.
+
+Validation host: the pinned, patched RPent ran with the existing LIBERO-PRO
 assets, frozen pi0.5 and SAM3. The complete check passed 13 assertions on
 `libero_spatial_task/0`: reset, 1024×1024 RGB-D, one step, a five-action
 chunk, fixed physical initial states (45, 45, 46) and service readiness.
@@ -29,37 +47,33 @@ attempts and diagnostics, P0 used 0.105865 GPU-hours and zero paid requests.
 See [the verified report](reports/p0_real.json). Per-device memory at
 readiness includes other processes on the shared machine.
 
-## P0 — initial CPU-only milestone (historical)
+## Harness & teacher stages (2026-12-02) — COMPLETE
+
+- Teacher validated (10/10 probes: text, vision, native tool_calls, sampling) —
+  `reports/teacher_check.json`, `docs/teacher.md`; 0.0031 CNY of authorized 50 CNY.
+- Collection gateway (`src/roboforge/gateway`) records every planner call
+  (messages/image refs/tools/usage/cost) into `requests/ + images/ + session.jsonl`
+  with per-request cost gate (402 on exhaustion); verified end-to-end on both hosts.
+- Observation dashboard `bash scripts/dashboard.sh` (127.0.0.1:18765): budget/GPU/
+  teacher status, episode browser + simulation frame player, interactive ops
+  (P0 env check; one recorded teacher episode; stop), ledger table.
+- Pilot harness variant `configs/harness/rpent_teacher_api.yaml` +
+  `tasks_pilot.jsonl` (libero_spatial_task/0; train 11-13, val 45-49; no eval split
+  until P5).
+
+This closes the loop: real teacher → real harness → real verdict → recorded
+trajectory. P1 pilot scale-up (val 45-49, paired runs, ~50% target) is now
+unblocked; P2 collection still requires the owner's confirmation of the provider's
+training-use permission (hard gate).
+
+## Next: P1 unlock conditions
+
+P1 pilot measurements per ROADMAP (teacher val measurement, paired student runs).
+P2 collection remains gated on provider training-use permission (owner decision).
+
+## Earlier CPU-only record (initial construction)
 
 Repository scaffold, isolated CPU environment, pinned submodules and public model discovery are implemented.
-Both RPent patches were applicability-tested and reverted; the committed checkout is clean.
 CPU mock completed 2 rounds / 72 synthetic episodes / fake weights v002.
-Upstream tests: 235 passed; project tests: 13 passed. Real reset/render/step, model services and checkpoints remain unconfigured.
-P1 is not unlocked for episodes. No real trajectories or trained weights exist.
-
-GPU hours used/reserved: 0 / 0 of 50. Paid API: 20 validation requests, 0.0031 CNY cumulative (see Harness stage below).
-See `reports/p0.md` for the final CPU validation record and `reports/teacher_check.json` for the teacher validation.
-
-## Harness stage (2026-12-02) — teacher API wiring COMPLETE, real env still PENDING
-
-Survey of the pinned upstreams delivered in `docs/harness_survey.md` (control plane,
-RPent runtime, patch inventory, remote-teacher recipe with five verified mechanics,
-proxy/RL constraints, gap analysis vs the reference works, risks).
-
-Teacher validation (`scripts/teacher_check.py`, cost-gated): `qwen/qwen3.8-flash-next`
-on Qiniu passed all 10 probes — text, vision (image_url; provider requires >10 px),
-**native OpenAI tool_calls** (the pydantic-ai parse path), body `top_k`, `max_tokens=32768`,
-sampling fields (`temperature/top_p/presence_penalty/seed`) and `reasoning_effort=low`.
-Endpoint enforces RPM rate limits (429 with backoff handled). Spend 0.0031 CNY of the
-authorized 50 CNY; ledger `reports/api_ledger.json`, report `reports/teacher_check.json`,
-findings in `docs/teacher.md`.
-
-Teacher-collection harness variant ready: `configs/harness/rpent_teacher_api.yaml` +
-`configs/harness/tasks_pilot.jsonl` (remote model.url, no serve_cmd, eval.direct, key
-passed through the controller environment; DO-NOT-TRAIN guard for the proxy 401 trap).
-It parses cleanly under upstream `rl/harness_cfg.load`.
-
-At the time of the initial API check, pending items were: disk-plan checkpoints (pi0.5, sam3, LIBERO-PRO assets),
-RPENT_ENV build, patches applied, EGL reset/render/step verification (P0 completion),
-training-use permission from the provider (hard gate for P2 collection).
-
+Upstream tests: 235 passed; project tests: 20 passed. CPU success is not a robot result.
+Paid API: validation + gateway probe requests only, cumulative spend in `reports/api_ledger.json`.

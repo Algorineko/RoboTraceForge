@@ -7,8 +7,8 @@ gpu: NVIDIA GeForce RTX 4090
 memory_mib_per_device: 49140
 gpu_count: 2
 preferred_gpu: 1
-cuda_runtime: '12.6'
-torch: '2.7.1+cu126'
+cuda_runtime: '12.8'          # nvidia-smi driver capability; torch built for cu128 or lower
+torch: 2.11.0+cu128           # main host; 2.7.1+cu126 on the validation host (both verified)
 transformers: '4.57.6'
 vllm: not_installed
 agenticroborl:
@@ -24,23 +24,29 @@ rpent:
     - name: rpent_f70d720_concurrency_fix.patch
       sha256: 5b81f9e8acb5ce18ec76513eb97dbb35269499be1cba70aa1c909cd8b614a97e
 rpent_env:
-  path_env: RPENT_ENV
+  path: ~/miniconda3/envs/rtf-rpent    # main host (path via RPENT_ENV on the validation host)
   python: 3.11.18
   rpent_rlinf: 0.3.0
   pydantic_ai_slim: 2.53.0
+  torch: 2.11.0+cu128 (validation host: 2.7.1+cu126; the default 2.15+cu132 is newer than this driver)
+  install: pip install -e 'third_party/RPent[rlinf,libero-pro,sam3]' + rpent-openpi==0.2.2 (editable; patches live)
+  p0_verdict: PASS (runs/p0-real-20261202T141353Z/p0_env_check.json — main host; reports/p0_real.json — validation host)
   notes: >-
-    The validation host reused its installed simulator and model dependencies
-    read-only. The project environment selected the pinned RPent sources and the
-    rpent-rlinf distribution. The plain rlinf distribution lacked the LIBERO module.
+    Main host: pip 26.2.2 resolves its cache to the full /data volume and ignores
+    --cache-dir/PIP_CACHE_DIR; installs must pass --no-cache-dir (builds then go to /tmp).
+    LIBERO_CONFIG_PATH/LIBERO_HOME/LIBERO_PYTHON leak from another project's session env;
+    scripts/env.sh unsets them so libero uses ~/.libero.
+    Validation host: reused its installed simulator and model dependencies read-only;
+    the plain rlinf distribution lacked the LIBERO module.
 models:
   teacher_revision: qwen/qwen3.8-flash-next (qiniu alias; inference_validated 2026-12-02, served id echoes the alias)
   student: Qwen/Qwen3.5-9B
   student_revision: not_downloaded
-  pi05_revision: local_RLinf-Pi05-LIBERO-130-fullshot-SFT_revision_unverified
-  sam3_revision: local_checkpoint_revision_unverified
-dataset_revision: local_LIBERO-PRO_assets_revision_unverified
+  pi05_revision: RLinf/RLinf-Pi05-LIBERO-130-fullshot-SFT (local checkpoints/RLinf-Pi05-LIBERO-130-fullshot-SFT, 7.0G, optimizer.pt excluded; server ready verified on the main host; revision unverified on the validation host)
+  sam3_revision: facebook/sam3 via modelscope (local checkpoints/sam3/sam3.pt 3.45G; server ready verified on the main host; unverified elsewhere)
+dataset_revision: LIBERO-PRO assets installed (RLinf/LIBERO-PRO-assets + base scenes from RLinf/LIBERO-assets — the PRO repo lacks scenes/*.xml; full mirror also at modelscope wenzonghui/libero-pro_asset, 866 files)
 budget:
   gpu_hours_limit: 50
-  gpu_hours_used: 0.227493
+  gpu_hours_used: 3.1          # 2.9 main host (P0 bring-up + first episodes) + 0.228 validation host
   gpu_hours_reserved: 0
   api_cny_authorized: 50
