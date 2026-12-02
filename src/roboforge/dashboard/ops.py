@@ -19,6 +19,8 @@ import yaml
 from fastapi import HTTPException
 
 from roboforge import api_gate
+from roboforge.collection.harness import finalize_episode
+from roboforge.collection.storage import allocate_episode, write_json
 
 REPO = Path(__file__).resolve().parents[3]
 _RUNTIME_PATHS = ("RPENT_DIR", "RPENT_ENV", "PI05_CHECKPOINT", "SAM3_CHECKPOINT")
@@ -53,10 +55,11 @@ class OpState:
         self.run_dir: str | None = None
         self.started: float | None = None
         self.detail: dict = {}
+        self.finalizing = False
 
     def snapshot(self) -> dict:
         with self.lock:
-            running = any(p.poll() is None for p in self.procs)
+            running = self.finalizing or any(p.poll() is None for p in self.procs)
             return {
                 "kind": self.kind,
                 "run_dir": self.run_dir,
@@ -77,14 +80,24 @@ def _spawn(cmd: list[str], log_path: Path, env: dict[str, str]) -> subprocess.Po
 
 
 @contextmanager
-def _launch(kind: str, prefix: str, detail: dict):
+def _launch(kind: str, detail: dict, *, run_id: str | None = None):
     """Reserve the dashboard slot before spawning any subprocess."""
     with STATE.lock:
-        if any(p.poll() is None for p in STATE.procs):
+        if STATE.snapshot()["running"]:
             raise HTTPException(409, f"operation {STATE.kind!r} is still running")
-        ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
-        run_dir = REPO / "runs" / f"{prefix}{ts}"
-        run_dir.mkdir(parents=True)
+        if kind == "teacher_episode":
+            try:
+                run_dir = allocate_episode(REPO / "runs", detail["task_id"], detail["init_id"], run_id)
+            except (ValueError, FileExistsError) as exc:
+                raise HTTPException(400, str(exc)) from exc
+            metadata = json.loads((run_dir / "episode.json").read_text(encoding="utf-8"))
+            metadata.update(split="validation", model=detail["model"])
+            write_json(run_dir / "episode.json", metadata)
+            detail.update(run_id=metadata["run_id"], episode_id=metadata["episode_id"])
+        else:
+            ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+            run_dir = REPO / "runs" / f"p0-real-dashboard-{ts}"
+            run_dir.mkdir(parents=True)
         STATE.kind, STATE.detail = kind, detail
         STATE.run_dir = run_dir.relative_to(REPO).as_posix()
         STATE.procs = []
@@ -96,6 +109,8 @@ def _launch(kind: str, prefix: str, detail: dict):
                 if proc.poll() is None:
                     proc.terminate()
                     proc.wait()
+            if kind == "teacher_episode":
+                _finalize(STATE, run_dir, returncode=1)
             raise
 
 
@@ -111,20 +126,41 @@ def run_env_check(gpu: int) -> dict:
     env = _clean_env()
     _check_runtime(env)
     detail = {"gpu": gpu, "suite": "libero_spatial_task", "task": 0}
-    with _launch("env_check", "p0-real-dashboard-", detail) as run_dir:
+    with _launch("env_check", detail) as run_dir:
         cmd = ["bash", "scripts/p0_env_check.sh", "--gpu", str(gpu), "--out", str(run_dir)]
         STATE.procs.append(_spawn(cmd, run_dir / "op.log", env))
         return STATE.snapshot()
 
 
-def _close_gateway_after_eval(controller: subprocess.Popen, gateway: subprocess.Popen) -> None:
-    controller.wait()
-    if gateway.poll() is None:
-        gateway.terminate()
-    gateway.wait()
+def _finalize(state: OpState, episode_dir: Path, returncode: int) -> None:
+    try:
+        finalize_episode(episode_dir, episode_dir / "eval/live", returncode=returncode,
+                         stopped=(episode_dir / "STOP").exists())
+    except Exception as exc:
+        with state.lock:
+            state.detail["finalization_error"] = str(exc)
 
 
-def run_teacher_episode(task_id: str, init_id: int, gpu: int) -> dict:
+def _close_gateway_after_eval(state: OpState, controller, gateway, episode_dir: Path) -> None:
+    rc = controller.wait()
+    try:
+        if gateway.poll() is None:
+            gateway.terminate()
+        gateway.wait()
+        _finalize(state, episode_dir, returncode=rc)
+    finally:
+        with state.lock:
+            state.finalizing = False
+
+
+def pilot_config() -> tuple[dict, list[dict]]:
+    config_dir = REPO / "configs/harness"
+    cfg = yaml.safe_load((config_dir / "rpent_teacher_api.yaml").read_text(encoding="utf-8"))
+    lines = (config_dir / cfg["tasks"]).read_text(encoding="utf-8").splitlines()
+    return cfg, [json.loads(line) for line in lines if line.strip() and not line.lstrip().startswith("#")]
+
+
+def run_teacher_episode(task_id: str, init_id: int, gpu: int, run_id: str | None = None) -> dict:
     """Launch the selected held-out pilot init; only the recording gateway gets the key."""
     env = _clean_env()
     # Preliminary estimate. The gateway also checks the budget on each model call.
@@ -139,10 +175,7 @@ def run_teacher_episode(task_id: str, init_id: int, gpu: int) -> dict:
     if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", model):
         raise HTTPException(400, "QINIU_MODEL must be a provider/model identifier")
 
-    config_dir = REPO / "configs/harness"
-    cfg = yaml.safe_load((config_dir / "rpent_teacher_api.yaml").read_text(encoding="utf-8"))
-    pilot_tasks = (config_dir / cfg["tasks"]).read_text(encoding="utf-8").splitlines()
-    rows = [json.loads(line) for line in pilot_tasks if line.strip() and not line.lstrip().startswith("#")]
+    cfg, rows = pilot_config()
     pilot = next((row for row in rows
                   if row["task_id"] == task_id and init_id in row.get("val_init_ids", [])), None)
     if pilot is None:
@@ -152,7 +185,7 @@ def run_teacher_episode(task_id: str, init_id: int, gpu: int) -> dict:
     detail = {"task_id": task_id, "init_id": init_id, "model": model, "gpu": gpu,
               "gateway_port": gw_port, "planned_cost_cny": round(planned, 4),
               "budget_left_cny": round(gate.budget_cny - gate.spend_cny, 4)}
-    with _launch("teacher_episode", "teacher_live_", detail) as run_dir:
+    with _launch("teacher_episode", detail, run_id=run_id) as run_dir:
         # Never connect an episode to a previous run's gateway or model services.
         for port in (gw_port, vla_port, sam3_port):
             try:
@@ -169,7 +202,7 @@ def run_teacher_episode(task_id: str, init_id: int, gpu: int) -> dict:
 
         gateway = _spawn(
             [sys.executable, "-m", "roboforge.gateway", "--port", str(gw_port),
-             "--session-dir", str(run_dir / "gateway"), "--model", model],
+             "--episode-dir", str(run_dir), "--model", model],
             run_dir / "gateway.log", env)
         STATE.procs.append(gateway)
         _wait_healthz(gw_port, gateway)
@@ -183,7 +216,10 @@ def run_teacher_episode(task_id: str, init_id: int, gpu: int) -> dict:
              "--var", f"gpu={gpu}", "--var", f"vla_port={vla_port}", "--var", f"sam3_port={sam3_port}"],
             run_dir / "op.log", controller_env)
         STATE.procs.append(controller)
-        threading.Thread(target=_close_gateway_after_eval, args=(controller, gateway), daemon=True).start()
+        worker = threading.Thread(target=_close_gateway_after_eval, args=(STATE, controller, gateway, run_dir),
+                                  daemon=True)
+        worker.start()
+        STATE.finalizing = True
         return STATE.snapshot()
 
 
@@ -207,10 +243,14 @@ def _wait_healthz(port: int, proc: subprocess.Popen, timeout_s: float = 90.0) ->
 def stop_op() -> dict:
     with STATE.lock:
         if not any(p.poll() is None for p in STATE.procs):
+            if STATE.finalizing:
+                return STATE.snapshot()
             raise HTTPException(409, "no operation running")
         if STATE.kind == "teacher_episode":
             # local_ctl starts services in their own sessions. Let its finally
             # block reap them; stopping the gateway prevents further paid calls.
+            if STATE.procs[-1].poll() is not None:
+                return STATE.snapshot()  # The controller has already committed its outcome.
             STATE.detail["stop_requested"] = True
             (REPO / STATE.run_dir / "STOP").touch()
             gateway = STATE.procs[0]
@@ -241,24 +281,41 @@ def op_status() -> dict:
                     snap["log_tail"] = stream.read().decode(errors="replace").splitlines()[-60:]
                 break
         for key, path in (("env_check_result", run_dir / "p0_env_check.json"),
-                          ("eval_report", run_dir / "eval/live/report.json")):
+                          ("eval_report", run_dir / "eval/live/report.json"),
+                          ("episode_result", run_dir / "episode_result.json")):
             if path.is_file():
-                snap[key] = json.loads(path.read_text(encoding="utf-8"))
-        if "eval_report" in snap:
+                try:
+                    snap[key] = json.loads(path.read_text(encoding="utf-8"))
+                except json.JSONDecodeError:
+                    continue  # A live controller may still be writing its report.
+        if "episode_result" in snap:
+            snap["provider_refused"] = provider_refusal(snap["episode_result"].get("agent_error"))
+        elif "eval_report" in snap:
             for transcript in (run_dir / "eval/live/eps").rglob("transcript_*.json"):
                 if ".stale_" in transcript.as_posix():
                     continue
-                record = json.loads(transcript.read_text(encoding="utf-8"))
-                if provider_refusal(record.get("agent_error")):
+                try:
+                    record = json.loads(transcript.read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    continue
+                if isinstance(record, dict) and provider_refusal(record.get("agent_error")):
                     snap["provider_refused"] = True
                     break
         manifest = run_dir / "gateway" / "session.jsonl"
         if manifest.exists():
             # A live writer may have flushed only a prefix of its final line.
-            with manifest.open(encoding="utf-8") as stream:
-                turns = [json.loads(line) for line in stream if line.endswith("\n") and line.strip()]
+            try:
+                with manifest.open(encoding="utf-8") as stream:
+                    turns = [json.loads(line) for line in stream if line.endswith("\n") and line.strip()]
+                if any(not isinstance(t, dict) for t in turns):
+                    raise ValueError("expected gateway request records")
+            except (OSError, ValueError):
+                snap["capture_read_error"] = "could not read gateway/session.jsonl"
+                return snap
             snap["gateway"] = {
-                "turns_recorded": len(turns),
+                "requests_recorded": len(turns),
+                "turns_recorded": (sum(1 for _ in (run_dir / "turns").glob("turn_*.json"))
+                                   if (run_dir / "episode.json").exists() else len(turns)),
                 "successful_responses": sum(t.get("ok") is True for t in turns),
                 "spend_cny": round(sum(t.get("cost_cny", 0) for t in turns), 4),
                 "tool_call_turns": sum(1 for t in turns if t.get("has_tool_calls")),

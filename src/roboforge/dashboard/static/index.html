@@ -124,9 +124,10 @@
   <div class="card" style="grid-column: 1 / -1;"><h2>Operations</h2>
     <div class="opsrow">
       <button class="opbtn" id="opEnvCheck">Run P0 env check (GPU 1)</button>
-      <span class="muted">val init</span>
-      <select id="opInit" class="btn"></select>
-      <button class="opbtn primary" id="opEpisode">Run 1 teacher episode (paid)</button>
+      <label>Run ID <input id="opRun" class="btn" placeholder="New run" maxlength="96"></label>
+      <label>Task <select id="opTask" class="btn"></select></label>
+      <label>Val init <select id="opInit" class="btn"></select></label>
+      <button class="opbtn primary" id="opEpisode" disabled>Run 1 teacher episode (paid)</button>
       <button class="opbtn danger" id="opStop" disabled>Stop</button>
       <span class="opstatus" id="opStatus"></span>
     </div>
@@ -162,6 +163,10 @@
   <div class="card" style="grid-column: 1 / -1;"><h2>Episode detail</h2>
     <p class="muted">Click an episode row above.</p>
     <div id="epDetail" class="muted"></div>
+    <div id="epTurns" hidden>
+      <label>Turn <select id="turnSel"></select></label>
+      <pre class="logbox" id="turnDetail"></pre>
+    </div>
     <div class="imgs" id="epImages"></div>
     <div style="margin-top:8px"><select class="pathsel" id="logSel"></select></div>
     <div class="logbox" id="logBox">—</div>
@@ -313,20 +318,35 @@ function drawEpTable(eps) {
   });
 }
 
+let selectedEpisodePath;
 async function openEpisode(path) {
+  selectedEpisodePath = path;
   const box = $("epDetail");
   box.textContent = "loading…";
+  $("epTurns").hidden = true;
+  $("turnSel").replaceChildren();
   try {
     const d = await jget("/api/episode/detail?path=" + encodeURIComponent(path));
+    if (selectedEpisodePath !== path) return;
     const tr = d.transcript || {};
+    const scored = d.episode ? d.episode_result?.final_reward : tr.solved;
     box.innerHTML = `<table><tbody>
+      ${d.episode ? `<tr><th>Run / Task / Episode</th><td class="wrap">${[d.episode.run_id,d.episode.task_id,d.episode.episode_id].map(esc).join(" / ")}</td></tr>` : ""}
       <tr><th>path</th><td class="wrap">${esc(d.path)}</td></tr>
       <tr><th>model</th><td>${esc(tr.model||d.result?.model||"")}</td></tr>
-      <tr><th>solved</th><td>${tr.solved!=null ? chip(tr.solved?"ok":"bad", String(tr.solved)) : (d.result ? chip((d.result.reward===1||d.result.solved)?"ok":"bad", JSON.stringify(d.result).slice(0,80)) : "—")}</td></tr>
+      <tr><th>scored verdict</th><td>${scored!=null ? chip(scored?"ok":"bad", scored?"solved":"failed") : (d.result ? chip((d.result.reward===1||d.result.solved)?"ok":"bad", JSON.stringify(d.result).slice(0,80)) : "—")}</td></tr>
       ${tr.agent_error!=null ? `<tr><th>agent_error</th><td class="wrap">${esc(tr.agent_error)}</td></tr>` : ""}
       ${tr.turns!=null ? `<tr><th>turns</th><td>${esc(tr.turns)}</td></tr>` : ""}
       ${tr.duration_s!=null ? `<tr><th>duration_s</th><td>${esc(tr.duration_s)}</td></tr>` : ""}
+      ${d.episode_result ? `<tr><th>Episode result</th><td>${esc(d.episode_result.end_reason)} · reward ${esc(d.episode_result.final_reward ?? "unscored")}</td></tr>` : ""}
     </tbody></table>`;
+    loadPlayer(d.images || []);
+    if (d.turns?.length) {
+      const select = $("turnSel");
+      select.replaceChildren(...d.turns.map(p => new Option(p.split("/").pop().replace(".json", ""), p)));
+      $("epTurns").hidden = false;
+      loadTurn();
+    }
     $("epImages").innerHTML = (d.images||[]).slice(0, 24).map((p) =>
       `<img src="/api/file?path=${encodeURIComponent(p)}" loading="lazy" alt="${esc(p)}" title="${esc(p)}">`).join("");
     const sel = $("logSel");
@@ -334,6 +354,21 @@ async function openEpisode(path) {
     if ((d.logs||[]).length) loadLog(d.logs[0]); else $("logBox").textContent = "—";
   } catch (e) { box.textContent = "failed: " + e.message; }
 }
+
+async function loadTurn() {
+  const path = $("turnSel").value;
+  const episode = selectedEpisodePath;
+  $("turnDetail").textContent = "Loading turn…";
+  try {
+    const turn = await jget("/api/episode/turn?path=" + encodeURIComponent(path));
+    if ($("turnSel").value !== path || selectedEpisodePath !== episode) return;
+    $("turnDetail").textContent = JSON.stringify(turn, null, 2);
+    loadPlayer((turn.observation_image_refs ?? turn.image_refs ?? []).map(ref => episode + "/" + ref));
+  } catch (e) {
+    if ($("turnSel").value === path) $("turnDetail").textContent = e.message;
+  }
+}
+$("turnSel").onchange = loadTurn;
 
 async function loadLog(path) {
   if (!path) { $("logBox").textContent = "—"; return; }
@@ -370,7 +405,7 @@ async function opRefresh() {
       el.textContent = "idle";
       stop.disabled = true;
     }
-    $("opEpisode").disabled = s.running;
+    $("opEpisode").disabled = s.running || !$("opInit").value;
     $("opEnvCheck").disabled = s.running;
   } catch (e) { $("opStatus").textContent = "status failed: " + e.message; }
 }
@@ -390,18 +425,23 @@ $("opStop").onclick = () => opPost("/api/ops/stop", {}, "Stop the running operat
 
 async function loadInitOptions() {
   try {
-    const ov = await jget("/api/overview");
-    const tc = ov.teacher_check;
-    // init options come from the pilot tasks file via episode validation; hardcode 45-49 per config
-    $("opInit").innerHTML = [45,46,47,48,49].map(i => `<option value="${i}">${i}</option>`).join("");
-    const gateOk = tc && tc.critical_ok;
-    $("opEpisode").title = gateOk ? "teacher validated; cost-gated" : "teacher check not passed yet";
-  } catch (e) { /* non-fatal */ }
+    const tasks = await jget("/api/ops/teacher_tasks");
+    const select = $("opTask");
+    select.replaceChildren(...tasks.map(t => new Option(t.task_id, t.task_id)));
+    select.onchange = () => {
+      const task = tasks.find(t => t.task_id === select.value);
+      $("opInit").replaceChildren(...(task?.val_init_ids || []).map(i => new Option(i, i)));
+      opRefresh();
+    };
+    select.onchange();
+  } catch (e) { $("opStatus").textContent = e.message; }
 }
 $("opEpisode").onclick = () => {
   const init = $("opInit").value;
-  opPost("/api/ops/teacher_episode", { task_id: "libero_spatial_task/0", init_id: +init, gpu: 1 },
-    `Run ONE paid teacher episode (libero_spatial_task/0, init ${init})?\nBudget is enforced server-side; expected cost ≪ 1 CNY.`);
+  const task = $("opTask").value;
+  const run = $("opRun").value.trim();
+  opPost("/api/ops/teacher_episode", { task_id: task, init_id: +init, gpu: 1, ...(run ? {run_id: run} : {}) },
+    `Run one paid teacher episode (${task}, init ${init}, ${run || "new run"})?`);
 };
 
 /* ---- simulation view (episode frame player) ---- */
@@ -420,6 +460,12 @@ function loadPlayer(frames) {
   player.frames = frames.filter(f => !f.includes("rl_images")); // prefer rendered obs
   if (!player.frames.length) player.frames = frames;
   player.idx = 0; stopPlay();
+  if (!frames.length) {
+    $("playerImg").removeAttribute("src");
+    $("pCount").textContent = "0 / 0";
+    $("playerMeta").textContent = "No recorded frames.";
+    $("playerList").textContent = "";
+  }
   $("pSlider").max = Math.max(0, player.frames.length - 1);
   showFrame();
 }
@@ -441,16 +487,6 @@ document.addEventListener("keydown", (e) => {
   if (e.key === "ArrowLeft") $("pPrev").click();
   if (e.key === "ArrowRight") $("pNext").click();
 });
-
-/* hook the episode table to also load the player */
-const _origOpenEpisode = openEpisode;
-openEpisode = async function(path) {
-  await _origOpenEpisode(path);
-  try {
-    const d = await jget("/api/episode/detail?path=" + encodeURIComponent(path));
-    loadPlayer(d.images || []);
-  } catch (e) { /* detail already showed error */ }
-};
 
 opRefresh(); loadInitOptions();
 setInterval(opRefresh, 3000);

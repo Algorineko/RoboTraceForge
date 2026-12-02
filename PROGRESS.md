@@ -1,5 +1,24 @@
 # Progress
 
+## P1 — collection-time Run / Task / Episode / Turn records (2026-12-03)
+
+The single-episode launcher now accepts a batch run ID. The gateway writes each
+teacher decision as it happens, and records failed requests and internal retries
+separately. On close, the harness adapter joins tool receipts by call ID and
+records the simulator's binary verdict and its source when the episode is
+scorable. The dashboard can inspect one turn's observations and execution
+feedback. See [collection records](docs/setup.md#collection-records).
+
+Offline verification fed the 18 archived requests from
+`teacher_live_20261202T132038964415Z` through the new gateway with their recorded
+provider responses and the original RPent transcript. The result matched all
+16 teacher decisions and 21 tool receipts (8 returned an error), including the
+last call. All 92 image references matched their original bytes (82 in
+successful requests, 10 in two rate-limited requests, 21 distinct image hashes).
+The transcript reports a budget cutoff; the new record keeps `solved=false`,
+`end_reason=api_budget` and `final_reward=null`. This verification replayed an
+existing validation episode with zero new paid requests and zero GPU hours.
+
 ## P1 — first recorded teacher episode SOLVED (2026-12-02, main GPU host)
 
 `runs/teacher_live_20261202T142745Z/`: teacher `qwen/qwen3.8-flash-next` (via the

@@ -18,23 +18,27 @@ def main():
     episode = commands.add_parser("episode", help="run a single paid pilot validation episode")
     episode.add_argument("--gpu", required=True, type=int)
     episode.add_argument("--init-id", required=True, type=int)
+    episode.add_argument("--task-id", help="pilot task (defaults to the first configured task)")
+    episode.add_argument("--run-id", help="collect this episode in a named run")
     args = parser.parse_args()
     if args.command == "episode":
-        return teacher_episode(args.gpu, args.init_id)
+        return teacher_episode(args.gpu, args.init_id, args.task_id, args.run_id)
     # Fixed provider endpoint prevents accidentally forwarding keys to arbitrary hosts.
     with urllib.request.urlopen(BASE_URL + "/models", timeout=30) as response:
         print(json.dumps(qwen_candidates(json.load(response)), indent=2))
 
 
-def teacher_episode(gpu, init_id):
+def teacher_episode(gpu, init_id, task_id=None, run_id=None):
     import time
     from fastapi import HTTPException
     from roboforge.dashboard import ops
-    from roboforge.dashboard.app import _pilot_val_inits
-
-    task, _ = _pilot_val_inits()
     try:
-        state = ops.run_teacher_episode(task, init_id, gpu)
+        if task_id is None:
+            _, rows = ops.pilot_config()
+            if not rows:
+                raise SystemExit("no configured pilot tasks")
+            task_id = rows[0]["task_id"]
+        state = ops.run_teacher_episode(task_id, init_id, gpu, run_id)
     except HTTPException as error:
         raise SystemExit(error.detail) from error
     print(state["run_dir"], flush=True)
@@ -51,9 +55,14 @@ def teacher_episode(gpu, init_id):
     report = state.get("eval_report") or {}
     capture = state.get("gateway") or {}
     refused = state.get("provider_refused", False)
+    result = state.get("episode_result") or {}
     print(json.dumps({"run_dir": state["run_dir"], "eval": report, "capture": capture,
+                      "run_id": state["detail"]["run_id"], "episode_id": state["detail"]["episode_id"],
+                      "episode_result": result, "finalization_error": state["detail"].get("finalization_error"),
+                      "capture_read_error": state.get("capture_read_error"),
                       "provider_refused": refused}, indent=2))
-    if state["returncode"] or refused or report.get("valid") != 1 or not capture.get("successful_responses"):
+    if (state["returncode"] or result.get("final_reward") is None or refused or report.get("valid") != 1
+            or not capture.get("successful_responses") or result.get("recording_complete") is False):
         return 1
     return 0
 

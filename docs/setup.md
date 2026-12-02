@@ -56,9 +56,48 @@ state from `configs/harness/tasks_pilot.jsonl`, for example:
 .venv/bin/roboforge episode --gpu 1 --init-id 45
 ```
 
-The command prints the local run directory. Its `gateway/session.jsonl` links
-each model request, response and image. The simulator transcript and
-`eval/live/report.json` carry the task verdict. Check `valid` and
-`success_rate` alongside the number of recorded turns. A valid failed task
-is still an observed episode. The CLI and dashboard use the same single-episode
-launcher. Choose one per GPU at a time. Raw data stays in ignored `runs/`.
+### Collection records
+
+The CLI and dashboard launch one episode at a time. The CLI prints its directory.
+Use the same `--run-id` across invocations to group a batch. Omitting it creates a
+new run. Each invocation creates a fresh episode, even for the same task and init.
+The current launcher accepts tasks and validation inits from the configured pilot.
+
+```bash
+.venv/bin/roboforge episode --run-id pilot-a --task-id libero_spatial_task/0 --init-id 45 --gpu 1
+```
+
+```text
+runs/pilot-a/run.json
+  tasks/libero_spatial_task/task_00/task.json
+    episodes/<episode_id>/
+      episode.json          # run, task, episode, init, split, requested model
+      gateway/              # session.jsonl, raw request/response pairs, images/
+      turns/turn_000.json   # one assistant decision, including zero or more tool calls
+      attempts/             # failed requests, individual provider retries, local rejections
+      eval/live/            # RPent transcript and evaluation report
+      episode_result.json   # end reason, simulator verdict, reward and recording coverage
+```
+
+In a turn, `request_path` resolves to the teacher's full input history, tool schemas
+and sampling settings. `observation_image_refs` lists frames since the previous
+assistant message. `image_refs` includes frames repeated in the prompt history.
+`assistant_content`, tool names, IDs and original arguments preserve what the
+teacher returned. The complete response, including any provider-supplied reasoning
+field, is at `response_path`. Turn file references are relative to the episode.
+In the dashboard, select the episode, then choose a turn to inspect its frames and calls.
+
+As soon as the gateway receives a decision it writes the turn. On episode close,
+the launcher joins each call to its RPent receipt by ID. A tool may return an
+error; its exact feedback is preserved. If a transcript is incomplete, an
+identifiable receipt already present in a later planner request can supply the
+feedback. A call without evidence of execution has status `unknown`.
+`recording_complete` and `recording_issues` report capture quality independently
+of the task outcome.
+
+For a completed, scored episode, `final_reward` is the LIBERO binary task verdict
+(1 solved, 0 unsolved). The teacher's `finish` is stored separately. A budget
+cutoff, provider error, or missing reliable verdict leaves the reward null.
+A transient HTTP 429 can be followed by a successful turn. These files are
+collection records; the current pilot uses the validation split. Raw recordings
+stay under ignored `runs/`. Older flat gateway runs remain readable in the dashboard.

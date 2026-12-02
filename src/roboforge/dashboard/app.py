@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import csv
 import json
+import os
+import re
 import subprocess
 import sys
 from collections import defaultdict
@@ -119,24 +121,54 @@ def episode_detail(path: str = Query(...)):
     p = (REPO / path).resolve()
     if not p.is_relative_to(REPO / "runs") or ".git" in p.parts:
         raise HTTPException(400, "episode must be under runs")
-    if not p.is_dir() or not (list(p.glob("transcript_*.json")) or
+    meta = _episode_metadata(p)
+    if not p.is_dir() or not (meta or list(p.glob("transcript_*.json")) or
                               (p / "episode_done.json").is_file() or (p / "result.json").is_file()):
         raise HTTPException(404, "episode not found")
-    detail: dict = {"path": str(p.relative_to(REPO))}
+    detail: dict = {"path": p.relative_to(REPO).as_posix()}
+    if meta:
+        detail["episode"] = meta
+        detail["episode_result"] = _read_json(p / "episode_result.json")
+        detail["turns"] = [f.relative_to(REPO).as_posix() for f in sorted((p / "turns").glob("turn_*.json"))
+                           if re.fullmatch(r"turn_[0-9]+\.json", f.name)]
     for name in ("transcript.json", "result.json", "episode_done.json"):
         f = p / name
         if f.exists():
             detail[name.replace(".json", "")] = _read_json(f)
-    transcripts = sorted(p.glob("transcript_*.json"))
+    transcripts = (sorted(f for f in (p / "eval/live/eps").rglob("transcript_*.json")
+                          if ".stale_" not in f.as_posix()) if meta else sorted(p.glob("transcript_*.json")))
     if transcripts:
         detail["transcript"] = _read_json(transcripts[-1])
         detail["transcript_file"] = transcripts[-1].name
-    images = sorted(str(f.relative_to(REPO)) for f in p.rglob("*")
+    images = sorted(f.relative_to(REPO).as_posix() for f in p.rglob("*")
                     if f.suffix.lower() in IMAGE_EXTS)
     detail["images"] = images[:200]
-    logs = sorted(str(f.relative_to(REPO)) for f in p.glob("*.log"))
+    logs = sorted(f.relative_to(REPO).as_posix() for f in (p.rglob("*.log") if meta else p.glob("*.log")))
     detail["logs"] = logs
     return detail
+
+
+@app.get("/api/episode/turn")
+def episode_turn(path: str = Query(...)):
+    p = (REPO / path).resolve()
+    if (Path(path).is_absolute() or not p.is_relative_to(REPO / "runs") or p.parent.name != "turns"
+            or not re.fullmatch(r"turn_[0-9]+\.json", p.name)
+            or not _episode_metadata(p.parent.parent)):
+        raise HTTPException(400, "expected a collection episode turn")
+    turn = _read_json(p)
+    if not isinstance(turn, dict):
+        raise HTTPException(404, "turn not found")
+    return turn
+
+
+def _episode_metadata(directory: Path):
+    rel = directory.relative_to(REPO / "runs").parts
+    if len(rel) == 6 and rel[1] == "tasks" and rel[4] == "episodes":
+        record = _read_json(directory / "episode.json")
+        if (isinstance(record, dict) and record.get("run_id") == rel[0]
+                and record.get("episode_id") == rel[-1] and "task_id" in record and "init_id" in record):
+            return record
+    return None
 
 
 @app.get("/api/file")
@@ -162,15 +194,10 @@ def logtail(path: str = Query(...), lines: int = Query(200, le=2000)):
 # interactive operations (single active op; see roboforge.dashboard.ops)
 # ---------------------------------------------------------------------------
 
-def _pilot_val_inits() -> tuple[str, list[int]]:
-    tasks_file = REPO / "configs/harness/tasks_pilot.jsonl"
-    for line in tasks_file.read_text(encoding="utf-8").splitlines():
-        line = line.strip()
-        if not line or line.startswith("#"):
-            continue
-        t = json.loads(line)
-        return t["task_id"], t.get("val_init_ids", [])
-    raise HTTPException(500, "tasks_pilot.jsonl is empty")
+@app.get("/api/ops/teacher_tasks")
+def teacher_tasks():
+    return [{"task_id": row["task_id"], "val_init_ids": row["val_init_ids"]}
+            for row in ops.pilot_config()[1] if row.get("val_init_ids")]
 
 
 @app.post("/api/ops/env_check")
@@ -180,14 +207,25 @@ def ops_env_check(gpu: int = Query(1)):
 
 @app.post("/api/ops/teacher_episode")
 def ops_teacher_episode(payload: dict = Body(...)):
-    task_id, val_inits = _pilot_val_inits()
-    if payload.get("task_id", task_id) != task_id:
-        raise HTTPException(400, f"only the pilot task {task_id!r} is enabled")
-    init = int(payload.get("init_id", val_inits[0]))
+    tasks = teacher_tasks()
+    if not tasks:
+        raise HTTPException(400, "no configured pilot validation tasks")
+    task_id = payload.get("task_id", tasks[0]["task_id"])
+    selected = next((t for t in tasks if t["task_id"] == task_id), None)
+    if selected is None:
+        raise HTTPException(400, "task outside the configured pilot validation split")
+    val_inits = selected["val_init_ids"]
+    try:
+        init = int(payload.get("init_id", val_inits[0]))
+        gpu = int(payload.get("gpu", 1))
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(400, "init_id and gpu must be integers") from exc
     if init not in val_inits:
         raise HTTPException(400, f"init_id must be one of {val_inits} (val split)")
-    gpu = int(payload.get("gpu", 1))
-    return ops.run_teacher_episode(task_id, init, gpu)
+    run_id = payload.get("run_id")
+    if run_id is not None and not isinstance(run_id, str):
+        raise HTTPException(400, "run_id must be a string")
+    return ops.run_teacher_episode(task_id, init, gpu, run_id=run_id)
 
 
 @app.post("/api/ops/stop")
@@ -245,20 +283,33 @@ def _scan_episodes() -> list[dict]:
     """Find episode dirs under runs/: any directory holding episode_done.json,
     result.json or transcript_*.json."""
     runs = REPO / "runs"
-    found: dict[str, dict] = {}
+    found: list[Path] = []
+    episodes = []
     if not runs.exists():
         return []
-    for marker in ("episode_done.json", "result.json"):
-        for f in runs.rglob(marker):
-            d = f.parent
-            found.setdefault(str(d.relative_to(REPO)), {"dir": d})
-    for f in runs.rglob("transcript_*.json"):
-        d = f.parent
-        found.setdefault(str(d.relative_to(REPO)), {"dir": d})
-
-    episodes = []
-    for rel, info in found.items():
-        d: Path = info["dir"]
+    for root, dirs, files in os.walk(runs):
+        d = Path(root)
+        if "episode.json" in files and (meta := _episode_metadata(d)):
+            # The nested upstream eval tree contains the same attempt.
+            dirs.clear()
+            rel = d.relative_to(REPO).as_posix()
+            result = _read_json(d / "episode_result.json") or {}
+            solved = result.get("solved") if result.get("final_reward") in (0, 1) else None
+            status = ("solved" if solved is True else "failed" if solved is False else
+                      result.get("end_reason") or "running")
+            episodes.append({**meta, "run": meta["run_id"], "episode_dir": rel, "path": rel,
+                             "suite": d.parents[2].name, "task": d.parents[1].name,
+                             "seed": f"seed_{meta['init_id']:03d}", "attempt": meta["episode_id"],
+                             "done": bool(result), "solved": solved, "status": status,
+                             "agent_error": result.get("agent_error"),
+                             "log_mtime": (d / "episode.json").stat().st_mtime,
+                             "n_images": sum(f.suffix.lower() in IMAGE_EXTS for f in d.rglob("*"))})
+            continue
+        if ("episode_done.json" in files or "result.json" in files
+                or any(f.startswith("transcript_") and f.endswith(".json") for f in files)):
+            found.append(d)
+    for d in found:
+        rel = d.relative_to(REPO).as_posix()
         rel_parts = d.relative_to(runs).parts
         # CPU mock runs (P0_MOCK, synthetic result.json) are NOT robot episodes:
         # mixing them into success counts would report mock as real (AGENTS.md).

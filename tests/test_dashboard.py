@@ -50,3 +50,28 @@ def test_nested_real_episode_details_and_unscored_infrastructure(tmp_path, monke
     assert dashboard.episode_detail(episode["path"])["transcript_file"] == "transcript_test.json"
     with pytest.raises(HTTPException):
         dashboard.episode_detail("runs")
+
+
+def test_collection_episode_groups_one_attempt_with_turns(tmp_path, monkeypatch):
+    from roboforge.collection.storage import allocate_episode, write_json
+    from roboforge.dashboard import app as dashboard
+
+    monkeypatch.setattr(dashboard, "REPO", tmp_path)
+    ep = allocate_episode(tmp_path / "runs", "libero_spatial_task/0", 45, "dec")
+    write_json(ep / "turns/turn_000.json", {"turn_index": 0, "tool_calls": []})
+    write_json(ep / "eval/live/eps/local/libero_spatial_task/task_00/seed_045/attempt_00/transcript_a.json",
+               {"model": "openai-chat:qwen", "solved": False})
+    write_json(ep / "episode_result.json", {"end_reason": "stopped", "solved": False, "final_reward": None})
+    row, = dashboard.episodes()
+    assert row["path"] == ep.relative_to(tmp_path).as_posix()
+    assert row["run"] == row["run_id"] == "dec" and row["episode_id"] == ep.name
+    assert row["solved"] is None and row["status"] == "stopped" and row["done"]
+    detail = dashboard.episode_detail(row["path"])
+    assert detail["episode"]["init_id"] == 45 and detail["transcript"]["model"] == "openai-chat:qwen"
+    assert detail["episode_result"]["end_reason"] == "stopped"
+    turn_path, = detail["turns"]
+    assert dashboard.episode_turn(turn_path)["turn_index"] == 0
+    with pytest.raises(HTTPException):
+        dashboard.episode_turn((ep / "episode.json").as_posix())
+    with pytest.raises(HTTPException):
+        dashboard.episode_turn("runs/dec/turns/turn_000.json")
