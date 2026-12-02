@@ -160,3 +160,12 @@ def test_modern_output_limit_is_budgeted_and_forwarded(gateway_session, monkeypa
     request = {"messages": [], "max_completion_tokens": 8192}
     assert client.post("/v1/chat/completions", json=request).status_code == 200
     assert client.post("/v1/chat/completions", json={**request, "max_tokens": 32}).status_code == 400
+
+
+def test_budget_counts_image_tokens_instead_of_base64_transport(gateway_session, monkeypatch):
+    client, _, _ = gateway_session
+    monkeypatch.setenv("RTF_API_BUDGET_CNY", "0.05")
+    monkeypatch.setattr(gw, "_provider_post", lambda *_: (200, {"usage": {"prompt_tokens": 100}}, None, 0.1))
+    image = {"type": "image_url", "image_url": {"url": "data:image/png;base64," + "AAAA" * 100_000}}
+    payload = {"messages": [{"role": "user", "content": [image]}]}
+    assert client.post("/v1/chat/completions", json=payload).status_code == 200

@@ -195,12 +195,20 @@ async def chat_completions(request: Request):
     max_tokens = payload.get("max_tokens", 1024)
     if type(max_tokens) is not int or max_tokens <= 0:
         raise HTTPException(400, "max_tokens must be a positive integer")
-    # The teacher's context limit also bounds prompt tokens. Long histories
-    # can contain many MB of encoded images even when their visual token
-    # count is modest; never reserve more input tokens than the model accepts.
-    request_bytes = len(json.dumps(payload, ensure_ascii=False).encode("utf-8"))
+    # Qwen vision uses at most 16,384 visual tokens per still image.
+    # The base64 transport bytes are not text input to the tokenizer.
+    input_bound = len(json.dumps(payload, ensure_ascii=False).encode("utf-8"))
+    for message in payload["messages"]:
+        content = message.get("content")
+        if isinstance(content, list):
+            for part in content:
+                if isinstance(part, dict) and part.get("type") == "image_url":
+                    image_url = part.get("image_url")
+                    url = image_url.get("url") if isinstance(image_url, dict) else None
+                    if isinstance(url, str):
+                        input_bound += 16_384 - len(url.encode("utf-8"))
     planned = api_gate.worst_case_probe_cost_cny(max_tokens_per_probe=max_tokens, n_probes=1,
-                                                 in_tokens_per_probe=min(1_048_576, max(2000, request_bytes)))
+                                                 in_tokens_per_probe=min(1_048_576, max(2000, input_bound)))
     gate = api_gate.gate_status(env=_gate_env(), ledger_path=SESSION["ledger"],
                                 teacher_cfg=api_gate.load_teacher_config(REPO / "configs/teacher.yaml"),
                                 planned_cost_cny=planned)

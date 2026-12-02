@@ -50,8 +50,10 @@ def teacher_episode(gpu, init_id):
     state = ops.op_status()
     report = state.get("eval_report") or {}
     capture = state.get("gateway") or {}
-    print(json.dumps({"run_dir": state["run_dir"], "eval": report, "capture": capture}, indent=2))
-    if state["returncode"] or report.get("valid") != 1 or not capture.get("successful_responses"):
+    refused = state.get("provider_refused", False)
+    print(json.dumps({"run_dir": state["run_dir"], "eval": report, "capture": capture,
+                      "provider_refused": refused}, indent=2))
+    if state["returncode"] or refused or report.get("valid") != 1 or not capture.get("successful_responses"):
         return 1
     return 0
 

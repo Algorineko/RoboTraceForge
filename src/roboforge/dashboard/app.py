@@ -273,7 +273,8 @@ def _scan_episodes() -> list[dict]:
         if transcripts:
             t = _read_json(transcripts[-1]) or {}
             ep["model"] = t.get("model")
-            if isinstance(t.get("solved"), bool) and classify_failure(t.get("agent_error")) != "infrastructure":
+            invalid = classify_failure(t.get("agent_error")) == "infrastructure" or ops.provider_refusal(t.get("agent_error"))
+            if isinstance(t.get("solved"), bool) and not invalid:
                 solved = t["solved"]
             ep["agent_error"] = t.get("agent_error")
         result = _read_json(d / "result.json") if (d / "result.json").exists() else None

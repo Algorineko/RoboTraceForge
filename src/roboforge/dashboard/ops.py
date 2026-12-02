@@ -222,6 +222,11 @@ def stop_op() -> dict:
         return STATE.snapshot()
 
 
+def provider_refusal(error) -> bool:
+    """The upstream adapter counts HTTP auth, budget and rate refusals as agent mistakes."""
+    return bool(re.search(r"(?:status_code:\s*|Error code:\s*)(?:401|402|403|429)\b", str(error)))
+
+
 def op_status() -> dict:
     snap = STATE.snapshot()
     if snap["run_dir"]:
@@ -237,6 +242,14 @@ def op_status() -> dict:
                           ("eval_report", run_dir / "eval/live/report.json")):
             if path.is_file():
                 snap[key] = json.loads(path.read_text(encoding="utf-8"))
+        if "eval_report" in snap:
+            for transcript in (run_dir / "eval/live/eps").rglob("transcript_*.json"):
+                if ".stale_" in transcript.as_posix():
+                    continue
+                record = json.loads(transcript.read_text(encoding="utf-8"))
+                if provider_refusal(record.get("agent_error")):
+                    snap["provider_refused"] = True
+                    break
         manifest = run_dir / "gateway" / "session.jsonl"
         if manifest.exists():
             # A live writer may have flushed only a prefix of its final line.

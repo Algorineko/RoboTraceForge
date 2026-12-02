@@ -34,14 +34,16 @@ def test_scan_episodes_excludes_cpu_mock():
         assert not e["path"].startswith("runs/cpu-"), e
 
 
-def test_nested_real_episode_details_and_unscored_infrastructure(tmp_path, monkeypatch):
+@pytest.mark.parametrize("error", ["environment server unavailable", "ModelHTTPError: status_code: 402, budget exhausted"])
+def test_nested_real_episode_details_and_unscored_infrastructure(tmp_path, monkeypatch, error):
+    import json
     from roboforge.dashboard import app as dashboard
 
     monkeypatch.setattr(dashboard, "REPO", tmp_path)
     directory = tmp_path / "runs/teacher_live_test/eval/live/eps/local/libero_spatial_task/task_00/seed_045/attempt_00"
     directory.mkdir(parents=True)
     (directory / "transcript_test.json").write_text(
-        '{"solved":false,"agent_error":"environment server unavailable"}', encoding="utf-8")
+        json.dumps({"solved": False, "agent_error": error}), encoding="utf-8")
     episode, = dashboard._scan_episodes()
     assert (episode["suite"], episode["seed"]) == ("libero_spatial_task", "seed_045")
     assert episode["solved"] is None
