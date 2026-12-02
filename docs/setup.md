@@ -47,9 +47,15 @@ The checker exercises reset, RGB-D rendering, step, action chunks, fixed
 initial states and service readiness. Read the verdict in
 `runs/p0-real-*/p0_env_check.json`. Skipping checks yields a partial result.
 
-For one paid pilot validation run, set `QINIU_API_KEY` locally,
-enable `RTF_ALLOW_PAID_API=1` and set `RTF_API_BUDGET_CNY` within the approved
-cap. The default teacher is `qwen/qwen3.8-flash-next`. Use a validation initial
+The validation pilot uses a 10 CNY cumulative teacher API budget. The launcher
+and gateway check prior spend in this checkout's `reports/api_ledger.json` plus
+the estimated cost of the next operation. Starting a new run or episode uses
+the same ledger. The project authorization in `configs/teacher.yaml` is 50 CNY.
+
+For a paid pilot validation run, set `QINIU_API_KEY` locally and enable
+`RTF_ALLOW_PAID_API=1` for the run. Existing installations can set
+`RTF_API_BUDGET_CNY=10` in their project-local `.env`. The default teacher is
+`qwen/qwen3.8-flash-next`. Use a validation initial
 state from `configs/harness/tasks_pilot.jsonl`, for example:
 
 ```bash
