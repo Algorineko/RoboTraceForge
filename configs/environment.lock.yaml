@@ -1,4 +1,4 @@
-status: cpu_only_partial
+status: real_p0_verified
 observed_on: '2026-12-02'
 os: Ubuntu 22.04.5 LTS
 python: 3.10.12
@@ -7,9 +7,9 @@ gpu: NVIDIA GeForce RTX 4090
 memory_mib_per_device: 49140
 gpu_count: 2
 preferred_gpu: 1
-cuda_runtime: not_installed_in_project
-torch: not_installed
-transformers: not_installed
+cuda_runtime: '12.6'
+torch: '2.7.1+cu126'
+transformers: '4.57.6'
 vllm: not_installed
 agenticroborl:
   sha: ca9eaaf7f6b7cda4c6be30c12e0381e6531d17b7
@@ -24,23 +24,23 @@ rpent:
     - name: rpent_f70d720_concurrency_fix.patch
       sha256: 5b81f9e8acb5ce18ec76513eb97dbb35269499be1cba70aa1c909cd8b614a97e
 rpent_env:
-  path: ~/miniconda3/envs/rtf-rpent
+  path_env: RPENT_ENV
   python: 3.11.18
-  install: pip install -e 'third_party/RPent[rlinf,libero-pro,sam3]' (editable; patches live)
+  rpent_rlinf: 0.3.0
+  pydantic_ai_slim: 2.53.0
   notes: >-
-    pip 26.2.2 in this env resolves its cache to the full /data volume and ignores
-    --cache-dir/PIP_CACHE_DIR; installs must pass --no-cache-dir (builds then go to /tmp).
-    LIBERO_CONFIG_PATH/LIBERO_HOME/LIBERO_PYTHON leak from another project's session env;
-    scripts/env.sh unsets them so libero uses ~/.libero.
+    The validation host reused its installed simulator and model dependencies
+    read-only. The project environment selected the pinned RPent sources and the
+    rpent-rlinf distribution. The plain rlinf distribution lacked the LIBERO module.
 models:
   teacher_revision: qwen/qwen3.8-flash-next (qiniu alias; inference_validated 2026-12-02, served id echoes the alias)
   student: Qwen/Qwen3.5-9B
   student_revision: not_downloaded
-  pi05_revision: not_downloaded
-  sam3_revision: not_downloaded
-dataset_revision: not_downloaded
+  pi05_revision: local_RLinf-Pi05-LIBERO-130-fullshot-SFT_revision_unverified
+  sam3_revision: local_checkpoint_revision_unverified
+dataset_revision: local_LIBERO-PRO_assets_revision_unverified
 budget:
   gpu_hours_limit: 50
-  gpu_hours_used: 0
+  gpu_hours_used: 0.227493
   gpu_hours_reserved: 0
   api_cny_authorized: 50

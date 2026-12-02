@@ -6,7 +6,7 @@ Forge Compact Robot Agents from Expert Trajectories.
 采集教师轨迹，蒸馏 Qwen3.5-9B 高层 planner，再接入 AgenticRoboRL 原生多轮 PPO。
 执行器、感知与模拟器冻结；目标是可复现闭环，不宣称论文创新或上游成绩。
 
-**当前：P0 初步建设。仅 CPU mock 验证；尚无真实仿真、采集、SFT 或 RL 结果。**
+**已在真实 LIBERO-PRO 仿真中跑通 Qwen 教师看图、调用工具、接收动作反馈和保存轨迹。** 单场景试跑在预算门控处结束，未获得成功示范。[环境验收](reports/p0_real.json) · [试跑数据](reports/teacher_harness_pilot.json)
 
 ```bash
 bash scripts/setup.sh

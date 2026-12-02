@@ -1,6 +1,35 @@
 # Progress
 
-## P0 — PARTIAL
+## P1 — recorded Qwen validation on LIBERO-PRO (2026-12-02)
+
+On spatial task 0, validation init 45, Qwen received simulated camera frames,
+called segmentation and robot tools, and received feedback from move_to,
+pi0_pick and a gripper command. On the retry, 16 of 18 provider requests
+returned HTTP 200 and two were rate-limited. The 92 image references include
+frames repeated across prompts. The cumulative 1 CNY pilot cap stopped the
+run before the simulator reported success. This pilot produced no successful
+training demonstration. See [the run summary](reports/teacher_harness_pilot.json).
+
+The first attempt exposed over-reservation for base64 image data. Both trials
+together cost an estimated 0.727536 CNY at the project's non-cached rates.
+Including P0 diagnostics, these runs used approximately 0.228 GPU-hours.
+Raw recordings remain in ignored `runs/`. The logs also show the teacher
+sometimes supplied strings for numeric or array arguments; the tool reported
+those errors and the original responses were preserved.
+
+## P0 — real LIBERO-PRO environment verified (2026-12-02)
+
+The pinned, patched RPent ran on one Linux GPU with the existing LIBERO-PRO
+assets, frozen pi0.5 and SAM3. The complete check passed 13 assertions on
+`libero_spatial_task/0`: reset, 1024×1024 RGB-D, one step, a five-action
+chunk, fixed physical initial states (45, 45, 46) and service readiness.
+Same-seed object-state difference was below 3e-14; camera pixels differed
+across process restarts. The final check took 113 seconds. Including setup
+attempts and diagnostics, P0 used 0.105865 GPU-hours and zero paid requests.
+See [the verified report](reports/p0_real.json). Per-device memory at
+readiness includes other processes on the shared machine.
+
+## P0 — initial CPU-only milestone (historical)
 
 Repository scaffold, isolated CPU environment, pinned submodules and public model discovery are implemented.
 Both RPent patches were applicability-tested and reverted; the committed checkout is clean.
@@ -30,7 +59,7 @@ Teacher-collection harness variant ready: `configs/harness/rpent_teacher_api.yam
 passed through the controller environment; DO-NOT-TRAIN guard for the proxy 401 trap).
 It parses cleanly under upstream `rl/harness_cfg.load`.
 
-Still pending before any episode: disk-plan checkpoints (pi0.5, sam3, LIBERO-PRO assets),
+At the time of the initial API check, pending items were: disk-plan checkpoints (pi0.5, sam3, LIBERO-PRO assets),
 RPENT_ENV build, patches applied, EGL reset/render/step verification (P0 completion),
 training-use permission from the provider (hard gate for P2 collection).
 

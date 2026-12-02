@@ -1,0 +1,87 @@
+{
+  "ts": "2026-12-02T13:16:52+00:00",
+  "gpu": 1,
+  "suite": "libero_spatial_task",
+  "task": 0,
+  "stages": {
+    "env_seed_a": {
+      "suite": "libero_spatial_task",
+      "task": 0,
+      "seed": 45,
+      "asserts": {
+        "env_meta_matches": true,
+        "task_language_present": true,
+        "reset_returns_image": true,
+        "render_returns_image": true,
+        "render_not_blank": true,
+        "render_returns_depth": true,
+        "step_not_terminated_at_start": true,
+        "chunk_step_gym5tuple": true
+      },
+      "ready_s": 1.5,
+      "task_language": "Pick the akita black bowl not between the plate and the ramekin and place it on the plate",
+      "render_image_shape": [
+        1024,
+        1024,
+        3
+      ],
+      "render_pixel_std": 51.088156935641315,
+      "step_reward": 0.0,
+      "step_terminated": false,
+      "ok": true
+    },
+    "services": {
+      "pi05": {
+        "ready": true,
+        "load_s": 40.1,
+        "gpu_mib_at_ready": 34786
+      },
+      "sam3": {
+        "ready": true,
+        "load_s": 18.0,
+        "gpu_mib_at_ready": 28041
+      }
+    }
+  },
+  "asserts": {
+    "env_meta_matches": true,
+    "task_language_present": true,
+    "reset_returns_image": true,
+    "render_returns_image": true,
+    "render_not_blank": true,
+    "render_returns_depth": true,
+    "step_not_terminated_at_start": true,
+    "chunk_step_gym5tuple": true,
+    "env_lifecycle_completed": true,
+    "same_seed_reproduces_physical_state": true,
+    "diff_seed_changes_object_state": true,
+    "pi05_ready": true,
+    "sam3_ready": true
+  },
+  "determinism_same_seed": {
+    "seed": 45,
+    "state_atol": 1e-08,
+    "state_max_abs_diff": {
+      "object-state": 2.5646151868841116e-14,
+      "robot0_proprio-state": 4.336808689942018e-19
+    },
+    "pixel_diff_keys": [
+      "main_images",
+      "wrist_images"
+    ]
+  },
+  "determinism_diff_seed": {
+    "seed": 46,
+    "state_atol": 1e-08,
+    "state_max_abs_diff": {
+      "object-state": 0.04762771964854335,
+      "robot0_proprio-state": 8.741858294079497e-19
+    },
+    "pixel_diff_keys": [
+      "main_images",
+      "wrist_images"
+    ]
+  },
+  "env_ok": true,
+  "verdict": "PASS"
+}
