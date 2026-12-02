@@ -38,3 +38,15 @@ Before unlocking P1: verify EGL render/reset/step, fixed initial states, frozen 
 independent success verdict, and text/image/tool-call/multi-turn planner compatibility.
 Reserve GPU hours before starting; use device 1 initially. Do not start collection just because
 CPU smoke passes. `--mode real` is intentionally unavailable until that integration is implemented.
+
+## Teacher harness variant (ready, untested on the real simulator)
+
+`configs/harness/rpent_teacher_api.yaml` + `configs/harness/tasks_pilot.jsonl` point the
+planner at the remote Qiniu API instead of a local vLLM (mechanics and evidence:
+`docs/harness_survey.md` §5, `docs/teacher.md`). After the real-simulator steps above,
+the teacher validation command is commented at the top of that yaml. Load the environment
+with `. scripts/env.sh teacher` (or `real` for path checks); `.env` is local-only and never
+committed. `scripts/teacher_check.py` is the cost-gated provider probe — paid inference is
+explicit and manual, never part of smoke.sh or CI. Do NOT run `local_ctl.py train` with the
+teacher config: the recording proxy neither authenticates nor receives vLLM token-id fields,
+and the resulting 401s are misclassified as agent failures (docs/harness_survey.md §6).

@@ -1,0 +1,11 @@
+# P1 pilot task per ROADMAP P1 ("first 1 task x 3 initial states").
+# No eval_init_ids on purpose: `--init-key eval_init_ids` fails loudly until P5
+# adds held-out test inits (eval_plan raises on a missing key), so the test split
+# cannot be touched accidentally before P5.
+# libero_spatial_task/0: the spatial suite is historically the easiest of the 8
+# LIBERO-PRO suites (best chance of the mixed success/failure signal P1 needs),
+# and it avoids libero_object_* whose floor-mounted robots hit the robosuite
+# NullMount known-issue (docs/install_known_issues.md) on a first real run.
+# init_ids starts at 3 inits (11-13) so a fat-fingered `--init-key init_ids`
+# costs 3 episodes, not 34; expand deliberately.
+{"task_id": "libero_spatial_task/0", "suite": "libero_spatial_task", "task": 0, "init_ids": [11, 12, 13], "val_init_ids": [45, 46, 47, 48, 49]}

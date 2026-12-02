@@ -1,0 +1,76 @@
+# RoboTraceForge teacher-collection harness. Derived from
+# third_party/AgenticRoboRL/harnesses/rpent_libero/harness.yaml @ ca9eaaf;
+# differences are commented inline and listed in docs/harness_survey.md §5.
+# Teacher = remote Qiniu OpenAI-compatible API (qwen/qwen3.8-flash-next);
+# no local model server.
+#
+# DO NOT run `rl/local_ctl.py train` with this config: training rollouts go
+# through rl/proxy.py, which forwards no Authorization header and requires
+# vLLM-only token-id fields (return_token_ids / prompt_token_ids /
+# choices[].token_ids); against the remote API every call 401s and the adapter
+# then classifies the episode as an AGENT failure (reward 0, valid) -- silent
+# garbage that burns GPU hours. Student RL (P4) gets its own config with a
+# local vLLM serve_cmd.
+#
+# Teacher validation / capability measurement (val inits 45-49), after
+# `. scripts/env.sh real` and `bash scripts/prepare_rpent.sh`:
+#   .venv/bin/python third_party/AgenticRoboRL/rl/local_ctl.py eval \
+#     --config configs/harness/rpent_teacher_api.yaml --run-dir runs/teacher_val_v000 \
+#     --weights qwen/qwen3.8-flash-next --tag teacher_val_v000 --init-key val_init_ids \
+#     --var gpu=1 --var vla_port=18301 --var sam3_port=18401
+# (model_url resolves to https://api.qnaigc.com/v1; OPENAI_API_KEY comes from
+#  the controller environment sourced from .env.)
+name: rpent_teacher_api
+adapter: rpent_libero                 # reads transcript solved/agent_error -> needs both patches applied
+tasks: tasks_pilot.jsonl              # P1 pilot: 1 task; train 11-13, val 45-49; eval inits withheld until P5
+group_size: 6                         # unused by eval; schema requires an int >= 2
+episodes_parallel: 2                  # 2 MuJoCo EGL envs share GPU1 (~27G free) with pi05+sam3; upstream's 4 assumed a whole-GPU vLLM. Raise only after measuring.
+proxy_port: 18201                     # never started in direct eval; fixed so eval runs never bind it
+model:
+  url: https://api.qnaigc.com         # NO /v1 here: eval.direct makes model_url = <url>/v1 (harness_cfg.py appends it)
+  # no serve_cmd: nothing local is started for the model (optional in the schema)
+services:                             # started in direct eval too (Stack always starts services)
+  - name: pi05
+    cmd: >-
+      PI05_CHECKPOINT_PATH=$PI05_CHECKPOINT $RPENT_ENV/bin/python -m rpent.robots.components.pi05_vla_server
+      --transport http --host 127.0.0.1 --port {vla_port} --cuda-device {gpu}
+    ready_timeout_s: 900
+  - name: sam3
+    cmd: >-
+      SAM3_CHECKPOINT_PATH=$SAM3_CHECKPOINT $RPENT_ENV/bin/python -m rpent.robots.components.sam3_server
+      --transport http --host 127.0.0.1 --port {sam3_port} --cuda-device {gpu}
+    ready_timeout_s: 900
+episode:
+  # layout the rpent_libero adapter expects (its regex: /libero_[a-z0-9_]+/task_\d+/seed_\d+/attempt_\d+)
+  dir: "local/{suite}/task_{task:02d}/seed_{init_id:03d}/attempt_{attempt:02d}"
+  cwd: $RPENT_DIR
+  timeout_s: 7500                     # RPent's own limit is --planner-timeout-s 7200; this one only catches a hung process
+  # Upstream pins OPENAI_API_KEY: EMPTY here (local vLLM needs no real key).
+  # Omitted ON PURPOSE: the controller merges os.environ UNDER episode.env
+  # (local_ctl.py:78), so the real key exported from .env reaches the planner
+  # (pydantic-ai reads OPENAI_API_KEY).
+  env: {MUJOCO_GL: egl, PYOPENGL_PLATFORM: egl}
+  cmd: >-                             # training rollouts (proxy) -- see DO-NOT-TRAIN note above; never used by this config
+    $RPENT_ENV/bin/python -m rpent.cli.main --robot libero --libero-type pro
+    --suite {suite} --task {task} --seed {init_id} --output-dir {episode_dir} --cuda-device {gpu}
+    --base-url {model_url}
+    --vla-endpoint http://127.0.0.1:{vla_port} --sam3-endpoint http://127.0.0.1:{sam3_port}
+    --planner api --model openai-chat:{weights} --knowledge-profile proven --no-send-back-thinking --reasoning-effort low
+    --max-turns 100 --max-tokens 32768 --planner-timeout-s 7200
+    --temperature 1.0 --top-p 1.0 --presence-penalty 0.0
+    --generation-seed $((({round} + 1) * 100000 + {attempt}))
+eval:
+  # the teacher's own sampling settings, no proxy; model_url = https://api.qnaigc.com/v1
+  direct: true
+  cmd: >-
+    $RPENT_ENV/bin/python -m rpent.cli.main --robot libero --libero-type pro
+    --suite {suite} --task {task} --seed {init_id} --output-dir {episode_dir} --cuda-device {gpu}
+    --base-url {model_url}
+    --vla-endpoint http://127.0.0.1:{vla_port} --sam3-endpoint http://127.0.0.1:{sam3_port}
+    --planner api --model openai-chat:{weights} --knowledge-profile proven --no-send-back-thinking --reasoning-effort low
+    --max-turns 100 --max-tokens 8192 --planner-timeout-s 7200
+    --temperature 1.0 --top-p 0.95 --presence-penalty 1.5 --generation-seed 3407
+build:
+  turns_per_episode: 16
+  args: ["--max-output-tokens", "20000", "--max-total-tokens", "160000", "--drop-post-success"]
+# no train: section on purpose -- this config never trains.
