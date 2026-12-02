@@ -19,6 +19,8 @@ var cannot redirect the key elsewhere.
 from __future__ import annotations
 
 import argparse
+import base64
+import binascii
 import hashlib
 import json
 import os
@@ -55,10 +57,10 @@ def configure(session_dir: Path, model: str, ledger_path: Path) -> None:
     (SESSION["dir"] / "requests").mkdir(exist_ok=True)
     SESSION["model"] = model
     SESSION["ledger"] = Path(ledger_path)
-    SESSION["seq"] = 0
-    SESSION["lock_file"] = SESSION["dir"] / ".lock"
-    # session manifest: append-only trajectory record
-    SESSION["manifest"] = open(SESSION["dir"] / "session.jsonl", "a")
+    existing = SESSION["dir"].joinpath("requests").glob("*_request.json")
+    SESSION["seq"] = 1 + max((int(p.name.split("_")[0]) for p in existing
+                              if p.name.split("_")[0].isdigit()), default=-1)
+    SESSION.pop("_dotenv", None)
 
 
 def _dotenv() -> dict:
@@ -67,7 +69,7 @@ def _dotenv() -> dict:
         vals = {}
         dotenv = REPO / ".env"
         if dotenv.exists():
-            for line in dotenv.read_text().splitlines():
+            for line in dotenv.read_text(encoding="utf-8").splitlines():
                 line = line.strip()
                 if line and not line.startswith("#") and "=" in line:
                     k, v = line.split("=", 1)
@@ -101,26 +103,42 @@ def _strip_images(messages: list, seq: int) -> tuple[list, list]:
             new_parts = []
             for pi, part in enumerate(content):
                 if isinstance(part, dict) and part.get("type") == "image_url":
-                    url = (part.get("image_url") or {}).get("url", "")
-                    m = DATA_URL_RE.search(url)
+                    image_url = part.get("image_url")
+                    url = image_url.get("url") if isinstance(image_url, dict) else None
+                    m = DATA_URL_RE.fullmatch(url) if isinstance(url, str) else None
                     if m:
                         ext, b64 = IMG_EXT[m.group(1)], m.group(2)
-                        import base64
-
-                        raw = base64.b64decode(b64)
+                        try:
+                            raw = base64.b64decode(b64, validate=True)
+                        except binascii.Error as exc:
+                            raise HTTPException(400, "invalid base64 image data") from exc
                         name = f"{seq:04d}_m{mi}_p{pi}.{ext}"
                         (SESSION["dir"] / "images" / name).write_bytes(raw)
                         ref = f"images/{name}"
                         refs.append(ref)
                         new_parts.append({"type": "image_ref", "path": ref,
                                           "sha1": hashlib.sha1(raw).hexdigest(),
-                                          "bytes": len(raw)})
+                                          "bytes": len(raw),
+                                          "media_type": f"image/{m.group(1)}",
+                                          **({"detail": part["image_url"]["detail"]}
+                                             if "detail" in part["image_url"] else {})})
                         continue
+                    raise HTTPException(400, "collection requires embedded PNG, JPEG or WebP images")
                 new_parts.append(part)
             out.append({**msg, "content": new_parts})
         else:
             out.append(msg)
     return out, refs
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+# Provider traffic goes directly to the configured TLS endpoint. In particular
+# neither environment proxy settings nor redirects can select another receiver.
+_provider = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
 
 
 def _provider_post(payload: dict, api_key: str, timeout_s: float = 300.0):
@@ -132,12 +150,12 @@ def _provider_post(payload: dict, api_key: str, timeout_s: float = 300.0):
     )
     t0 = time.time()
     try:
-        with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+        with _provider.open(req, timeout=timeout_s) as resp:
             body = resp.read().decode()
             return resp.status, json.loads(body), None, round(time.time() - t0, 3)
     except urllib.error.HTTPError as e:
         body = e.read().decode(errors="replace")[:4000]
-        return e.code, None, body, round(time.time() - t0, 3)
+        return e.code, None, body.replace(api_key, "[redacted]"), round(time.time() - t0, 3)
     except Exception as e:  # noqa: BLE001
         return None, None, f"{type(e).__name__}: {e}", round(time.time() - t0, 3)
 
@@ -149,101 +167,134 @@ def healthz():
 
 @app.get("/v1/models")
 def models():
-    req = urllib.request.Request(PROVIDER_BASE + "/models",
-                                 headers={"Authorization": f"Bearer {_api_key()}"})
-    with urllib.request.urlopen(req, timeout=30) as resp:
-        return JSONResponse(json.loads(resp.read().decode()))
+    return {"object": "list", "data": [{"object": "model", "id": SESSION["model"]}]}
 
 
 @app.post("/v1/chat/completions")
 async def chat_completions(request: Request):
     payload = await request.json()
+    if not isinstance(payload, dict) or not isinstance(payload.get("messages"), list):
+        raise HTTPException(400, "expected a chat completion with a messages list")
+    if not all(isinstance(message, dict) for message in payload["messages"]):
+        raise HTTPException(400, "messages must contain JSON objects")
     if payload.get("stream"):
         raise HTTPException(400, "streaming is not supported by the collection gateway "
                                  "(the RPent api planner requests non-streaming completions)")
 
     # --- cost gate: reserve this call's worst case before spending -------------
     model = payload.get("model") or SESSION["model"]
-    max_tokens = int(payload.get("max_tokens") or 1024)
-    planned = api_gate.worst_case_probe_cost_cny(max_tokens_per_probe=max_tokens, n_probes=1)
+    if model != SESSION["model"]:
+        raise HTTPException(400, "model must match the configured collection teacher")
+    # OpenAI-compatible clients may use the newer name; Qiniu's validated
+    # parameter is max_tokens. Budget and forward the same single limit.
+    if "max_completion_tokens" in payload:
+        alias = payload.pop("max_completion_tokens")
+        if "max_tokens" in payload and payload["max_tokens"] != alias:
+            raise HTTPException(400, "conflicting output token limits")
+        payload["max_tokens"] = alias
+    max_tokens = payload.get("max_tokens", 1024)
+    if type(max_tokens) is not int or max_tokens <= 0:
+        raise HTTPException(400, "max_tokens must be a positive integer")
+    # The teacher's context limit also bounds prompt tokens. Long histories
+    # can contain many MB of encoded images even when their visual token
+    # count is modest; never reserve more input tokens than the model accepts.
+    request_bytes = len(json.dumps(payload, ensure_ascii=False).encode("utf-8"))
+    planned = api_gate.worst_case_probe_cost_cny(max_tokens_per_probe=max_tokens, n_probes=1,
+                                                 in_tokens_per_probe=min(1_048_576, max(2000, request_bytes)))
     gate = api_gate.gate_status(env=_gate_env(), ledger_path=SESSION["ledger"],
+                                teacher_cfg=api_gate.load_teacher_config(REPO / "configs/teacher.yaml"),
                                 planned_cost_cny=planned)
     if not gate.ok:
         raise HTTPException(402, "cost gate refused: " + "; ".join(gate.reasons))
 
-    seq = SESSION["seq"]
-    SESSION["seq"] += 1
     req_dir = SESSION["dir"] / "requests"
-    images_dir = SESSION["dir"] / "images"
+    while True:
+        seq = SESSION["seq"]
+        SESSION["seq"] += 1
+        req_path = req_dir / f"{seq:04d}_request.json"
+        try:
+            req_path.touch(exist_ok=False)
+            break
+        except FileExistsError:
+            continue
 
     messages, image_refs = _strip_images(payload.get("messages", []), seq)
     tools_sha = hashlib.sha256(json.dumps(payload.get("tools", []), sort_keys=True)
                                .encode()).hexdigest()[:16] if payload.get("tools") else None
 
+    forward = {**payload, "model": model, "max_tokens": max_tokens}
     req_record = {
         "model": model, "messages": messages,
         "tools": payload.get("tools"), "tool_choice": payload.get("tool_choice"),
-        "sampling": {k: payload.get(k) for k in
-                     ("temperature", "top_p", "presence_penalty", "seed", "max_tokens",
-                      "reasoning_effort", "top_k") if k in payload},
+        "sampling": {k: v for k, v in forward.items()
+                     if k not in ("model", "messages", "tools", "tool_choice")},
         "image_count": len(image_refs),
     }
-    req_path = req_dir / f"{seq:04d}_request.json"
-    req_path.write_text(json.dumps(req_record, ensure_ascii=False, indent=2) + "\n")
+    req_path.write_text(json.dumps(req_record, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
-    forward = {**payload, "model": model}
     status, data, err, latency = _provider_post(forward, _api_key())
 
     usage = (data or {}).get("usage") or {}
-    cost = api_gate.estimate_cny(usage) if usage else 0.0
+    has_usage = all(isinstance(usage.get(k), int) and usage[k] >= 0
+                    for k in ("prompt_tokens", "completion_tokens"))
+    if has_usage:
+        cost, cost_basis = api_gate.estimate_cny(usage), "provider_usage"
+    elif status == 200 or status is None or status >= 500:
+        cost, cost_basis = planned, "reserved_usage_unknown"
+    else:
+        cost, cost_basis = 0.0, "rejected"
     served = (data or {}).get("model")
-    finish = ((data or {}).get("choices") or [{}])[0].get("finish_reason")
+    first_choice = ((data or {}).get("choices") or [{}])[0]
+    message = first_choice.get("message")
+    finish = first_choice.get("finish_reason")
+    timestamp = datetime.now(timezone.utc).isoformat(timespec="milliseconds")
+
+    # Account for a forwarded call before writing its potentially large trace.
+    if cost_basis != "rejected":
+        api_gate.append_ledger({
+            "ts": timestamp, "model": model, "probe": f"gateway:{SESSION['dir'].name}", "seq": seq,
+            "http_status": status, "ok": status == 200,
+            "prompt_tokens": usage.get("prompt_tokens"),
+            "completion_tokens": usage.get("completion_tokens"),
+            "cost_cny": round(cost, 6), "cost_basis": cost_basis, "served_model": served,
+        }, SESSION["ledger"])
 
     resp_record = {"http_status": status, "error": err,
-                   "message": ((data or {}).get("choices") or [{}])[0].get("message"),
-                   "usage": usage, "cost_cny": round(cost, 6),
-                   "served_model": served, "finish_reason": finish}
+                   "message": message,
+                   "usage": usage, "cost_cny": round(cost, 6), "cost_basis": cost_basis,
+                   "served_model": served, "finish_reason": finish, "provider_response": data}
     resp_path = req_dir / f"{seq:04d}_response.json"
-    resp_path.write_text(json.dumps(resp_record, ensure_ascii=False, indent=2) + "\n")
+    resp_path.write_text(json.dumps(resp_record, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
     manifest_line = {
-        "ts": datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
+        "ts": timestamp,
         "seq": seq, "turn_index": seq, "model": model, "served_model": served,
         "http_status": status, "ok": status == 200,
         "latency_s": latency,
         "usage": {"prompt_tokens": usage.get("prompt_tokens"),
                   "completion_tokens": usage.get("completion_tokens")},
-        "cost_cny": round(cost, 6),
-        "request_path": str(req_path.relative_to(SESSION["dir"])),
-        "response_path": str(resp_path.relative_to(SESSION["dir"])),
+        "cost_cny": round(cost, 6), "cost_basis": cost_basis,
+        "request_path": req_path.relative_to(SESSION["dir"]).as_posix(),
+        "response_path": resp_path.relative_to(SESSION["dir"]).as_posix(),
         "image_refs": image_refs,
         "tools_sha256": tools_sha,
         "finish_reason": finish,
-        "has_tool_calls": bool(((data or {}).get("choices") or [{}])[0].get("message", {})
-                               .get("tool_calls")),
+        "has_tool_calls": bool(message and message.get("tool_calls")),
     }
-    SESSION["manifest"].write(json.dumps(manifest_line, ensure_ascii=False) + "\n")
-    SESSION["manifest"].flush()
-
-    if usage:
-        api_gate.append_ledger({
-            "ts": manifest_line["ts"], "model": model, "probe": f"gateway:{SESSION['dir'].name}",
-            "http_status": status, "ok": status == 200,
-            "prompt_tokens": usage.get("prompt_tokens"),
-            "completion_tokens": usage.get("completion_tokens"),
-            "cost_cny": round(cost, 6), "served_model": served,
-        }, SESSION["ledger"])
+    with (SESSION["dir"] / "session.jsonl").open("a", encoding="utf-8") as manifest:
+        manifest.write(json.dumps(manifest_line, ensure_ascii=False) + "\n")
 
     if status != 200:
-        return JSONResponse({"error": err or "provider error", "gateway_seq": seq},
-                            status_code=status or 502)
+        error_status = status if status and 400 <= status < 600 else 502
+        return JSONResponse({"error": {"message": err or "provider error"}, "gateway_seq": seq},
+                            status_code=error_status)
     return JSONResponse(data)
 
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--port", type=int, default=18610)
-    ap.add_argument("--host", default="127.0.0.1")
+    ap.add_argument("--host", choices=("127.0.0.1", "::1", "localhost"), default="127.0.0.1")
     ap.add_argument("--session-dir", required=True,
                     help="directory for requests/ images/ session.jsonl")
     ap.add_argument("--model", default=DEFAULT_MODEL)

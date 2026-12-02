@@ -1,5 +1,7 @@
 # Repository collaboration
 
+- Work directly on main. With a clean working tree, run `git pull --rebase origin main` before editing and again after committing, immediately before `git push origin main`.
+- Keep machine-specific paths and credentials in the ignored .env. Resolve tracked paths relative to the repository or configuration file.
 - Follow ROADMAP.md in order. P0 is incomplete until real reset/render/step is verified.
 - Keep thin adapters; reuse pinned AgenticRoboRL and RPent. Never report mock as robot results.
 - Each stage updates PROGRESS.md and runs/ledger.csv; commits use feat:, fix:, or chore:.

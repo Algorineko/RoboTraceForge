@@ -32,12 +32,12 @@ model:
 services:                             # started in direct eval too (Stack always starts services)
   - name: pi05
     cmd: >-
-      PI05_CHECKPOINT_PATH=$PI05_CHECKPOINT $RPENT_ENV/bin/python -m rpent.robots.components.pi05_vla_server
+      PI05_CHECKPOINT_PATH="$PI05_CHECKPOINT" "$RPENT_ENV/bin/python" -m rpent.robots.components.pi05_vla_server
       --transport http --host 127.0.0.1 --port {vla_port} --cuda-device {gpu}
     ready_timeout_s: 900
   - name: sam3
     cmd: >-
-      SAM3_CHECKPOINT_PATH=$SAM3_CHECKPOINT $RPENT_ENV/bin/python -m rpent.robots.components.sam3_server
+      SAM3_CHECKPOINT_PATH="$SAM3_CHECKPOINT" "$RPENT_ENV/bin/python" -m rpent.robots.components.sam3_server
       --transport http --host 127.0.0.1 --port {sam3_port} --cuda-device {gpu}
     ready_timeout_s: 900
 episode:
@@ -51,8 +51,8 @@ episode:
   # (pydantic-ai reads OPENAI_API_KEY).
   env: {MUJOCO_GL: egl, PYOPENGL_PLATFORM: egl}
   cmd: >-                             # training rollouts (proxy) -- see DO-NOT-TRAIN note above; never used by this config
-    $RPENT_ENV/bin/python -m rpent.cli.main --robot libero --libero-type pro
-    --suite {suite} --task {task} --seed {init_id} --output-dir {episode_dir} --cuda-device {gpu}
+    "$RPENT_ENV/bin/python" -m rpent.cli.main --robot libero --libero-type pro
+    --suite {suite} --task {task} --seed {init_id} --output-dir "{episode_dir}" --cuda-device {gpu}
     --base-url {model_url}
     --vla-endpoint http://127.0.0.1:{vla_port} --sam3-endpoint http://127.0.0.1:{sam3_port}
     --planner api --model openai-chat:{weights} --knowledge-profile proven --no-send-back-thinking --reasoning-effort low
@@ -63,8 +63,8 @@ eval:
   # the teacher's own sampling settings, no proxy; model_url = https://api.qnaigc.com/v1
   direct: true
   cmd: >-
-    $RPENT_ENV/bin/python -m rpent.cli.main --robot libero --libero-type pro
-    --suite {suite} --task {task} --seed {init_id} --output-dir {episode_dir} --cuda-device {gpu}
+    "$RPENT_ENV/bin/python" -m rpent.cli.main --robot libero --libero-type pro
+    --suite {suite} --task {task} --seed {init_id} --output-dir "{episode_dir}" --cuda-device {gpu}
     --base-url {model_url}
     --vla-endpoint http://127.0.0.1:{vla_port} --sam3-endpoint http://127.0.0.1:{sam3_port}
     --planner api --model openai-chat:{weights} --knowledge-profile proven --no-send-back-thinking --reasoning-effort low

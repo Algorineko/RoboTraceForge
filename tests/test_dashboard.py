@@ -32,3 +32,19 @@ def test_scan_episodes_excludes_cpu_mock():
     eps = _scan_episodes()
     for e in eps:
         assert not e["path"].startswith("runs/cpu-"), e
+
+
+def test_nested_real_episode_details_and_unscored_infrastructure(tmp_path, monkeypatch):
+    from roboforge.dashboard import app as dashboard
+
+    monkeypatch.setattr(dashboard, "REPO", tmp_path)
+    directory = tmp_path / "runs/teacher_live_test/eval/live/eps/local/libero_spatial_task/task_00/seed_045/attempt_00"
+    directory.mkdir(parents=True)
+    (directory / "transcript_test.json").write_text(
+        '{"solved":false,"agent_error":"environment server unavailable"}', encoding="utf-8")
+    episode, = dashboard._scan_episodes()
+    assert (episode["suite"], episode["seed"]) == ("libero_spatial_task", "seed_045")
+    assert episode["solved"] is None
+    assert dashboard.episode_detail(episode["path"])["transcript_file"] == "transcript_test.json"
+    with pytest.raises(HTTPException):
+        dashboard.episode_detail("runs")

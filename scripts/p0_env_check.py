@@ -1,194 +1,242 @@
 #!/usr/bin/env python3
-"""P0 real-environment verification (ROADMAP P0 acceptance).
+"""Verify the pinned RPent LIBERO-PRO RPC environment and frozen model services.
 
-Runs INSIDE RPENT_ENV (needs mujoco/rlinf/torch). Spawns RPent's own
-`robots/libero/env_server.py` subprocess (MuJoCo + EGL), drives its HTTP RPC:
-get_env_meta -> reset -> render_camera(1024, depth) -> step(zeros) -> chunk_step,
-then verifies fixed-init determinism (same seed == identical reset obs bytes;
-different seed == different obs), then checks the frozen executor (pi0.5) and
-perception (SAM3) service readiness with the exact harness.yaml service commands.
-
-Writes p0_env_check.json + PNG evidence into --out and prints PASS/PARTIAL/FAIL.
-Mock evidence never counts; every assertion below is a real simulator round trip.
+Run inside RPENT_ENV. The JSON verdict distinguishes a complete check from a
+partial diagnostic. A successful environment check is not a solved episode.
 """
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
-import shutil
+import socket
 import subprocess
 import sys
 import time
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
-import numpy as np
-
-from rpent.utils.rpc import wait_for_ready
-from rpent.utils.rpc.http_rpc import HttpRpcClient
-
-ENV_TIMEOUT_S = 420      # LiberoEnv creation + EGL init on a cold cache
+ENV_TIMEOUT_S = 420
 RENDER_TIMEOUT_S = 180
 RESET_TIMEOUT_S = 180
-ACTION_DIM = 7           # robosuite OSC_POSE delta space used by RPent's LIBERO tools
-CHUNK = 5                # pi0.5 num_action_chunks
+ACTION_DIM = 7
+CHUNK = 5
+STATE_ATOL = 1e-8  # absolute tolerance for MuJoCo float64 roundoff
 
 
-class Proc:
-    def __init__(self, name: str, cmd: list[str], log_path: Path, env_extra: dict):
-        log_path.parent.mkdir(parents=True, exist_ok=True)
-        self.name, self.cmd, self.log_path = name, cmd, log_path
-        self._log = open(log_path, "ab")
-        env = {**os.environ, **env_extra}
-        env.pop("CUDA_VISIBLE_DEVICES", None)  # servers pin devices themselves
-        self.p = subprocess.Popen(cmd, stdout=self._log, stderr=subprocess.STDOUT,
-                                  stdin=subprocess.PIPE, env=env, start_new_session=True)
-        self.started = time.time()
+@contextmanager
+def running_rpc(name, command, port, gpu, env, log, timeout):
+    from rpent.utils.daemon import ProcessDaemon
+    from rpent.utils.rpc import make_rpc_client, wait_for_ready
 
-    def stop(self, grace_s: float = 15.0):
-        if self.p.poll() is not None:
-            return
-        try:
-            self.p.terminate()  # --parent-watch stdin stays open; TERM the group
-        except ProcessLookupError:
-            return
-        try:
-            self.p.wait(timeout=grace_s)
-        except subprocess.TimeoutExpired:
-            subprocess.run(["pkill", "-KILL", "-s", str(os.getsid(self.p.pid))], check=False)
-            self.p.wait(timeout=10)
-
-    def ready(self, client, timeout_s: float):
-        try:
-            wait_for_ready(client, timeout_s=timeout_s)
-        except TimeoutError as exc:
-            raise TimeoutError(f"{self.name}: {exc}") from exc
-
-
-def try_json_call(client, method, *args, timeout_s=120.0, **kwargs):
-    return client.call(method, args=args, kwargs=kwargs or {}, timeout_s=timeout_s)
-
-
-def image_from(obj) -> np.ndarray | None:
-    """Find the first plausible RGB image array in an obs/render structure."""
-    if isinstance(obj, np.ndarray) and obj.ndim == 3 and obj.shape[2] in (3, 4):
-        return obj
-    if isinstance(obj, dict):
-        for k in sorted(obj):  # deterministic order
-            img = image_from(obj[k])
-            if img is not None:
-                return img
-    if isinstance(obj, (list, tuple)):
-        for item in obj:
-            img = image_from(item)
-            if img is not None:
-                return img
-    return None
-
-
-def save_png(arr: np.ndarray, path: Path) -> bool:
+    # Avoid mistaking another collaborator's listening service for ours.
+    with socket.socket() as probe:
+        probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        probe.bind(("127.0.0.1", port))
+    cmd = [sys.executable, *command, "--transport", "http", "--host", "127.0.0.1",
+           "--port", str(port), "--cuda-device", str(gpu), "--parent-watch"]
+    log.parent.mkdir(parents=True, exist_ok=True)
+    process = ProcessDaemon(name, cmd, env_overrides=env, log_path=str(log))
+    client = make_rpc_client(f"http://127.0.0.1:{port}")
     try:
-        from PIL import Image
-    except ImportError:
-        return False
-    a = arr
-    if a.dtype != np.uint8:
-        a = np.clip(a * 255.0 if a.max() <= 1.0 else a, 0, 255).astype(np.uint8)
-    Image.fromarray(a).save(path)
-    return True
+        process.start()
+        wait_for_ready(client, timeout_s=timeout, daemon=process)
+        try:
+            yield client
+        finally:
+            # Give env_server's own finally block time to close the LIBERO
+            # render worker before falling back to ProcessDaemon.stop().
+            if process.poll() is None:
+                try:
+                    client.call("shutdown", timeout_s=2)
+                except Exception:
+                    pass
+                else:
+                    deadline = time.monotonic() + 10
+                    while process.poll() is None and time.monotonic() < deadline:
+                        time.sleep(0.1)
+    finally:
+        process.stop()
 
 
-def summarize_obs(obs: dict) -> dict:
-    out = {}
-    for k, v in obs.items():
-        if isinstance(v, np.ndarray):
-            out[k] = {"shape": list(v.shape), "dtype": str(v.dtype)}
-    return out
+def env_server(args, seed, log):
+    path = Path(os.environ["RPENT_DIR"]).resolve() / "robots" / "libero" / "env_server.py"
+    command = [str(path), "--suite", args.suite, "--task", str(args.task), "--seed", str(seed)]
+    # RLinf selects the benchmark package at import time, including on restarts.
+    env = {"LIBERO_TYPE": "pro", "ROBOT_PLATFORM": "LIBERO",
+           "MUJOCO_GL": "egl", "PYOPENGL_PLATFORM": "egl"}
+    return running_rpc("env_server", command, args.port, args.gpu, env, log, ENV_TIMEOUT_S)
 
 
-def check_env(gpu: int, suite: str, task: int, seed: int, port: int, out: Path,
-              rpent_dir: Path) -> dict:
-    """One full env lifecycle; returns an assertions dict."""
-    res: dict = {"suite": suite, "task": task, "seed": seed, "port": port, "asserts": {}}
-    log = out / "logs" / f"env_server_seed{seed}.log"
-    proc = Proc(
-        "env_server",
-        [sys.executable, str(rpent_dir / "robots" / "libero" / "env_server.py"),
-         "--transport", "http", "--host", "127.0.0.1", "--port", str(port),
-         "--suite", suite, "--task", str(task), "--seed", str(seed),
-         "--cuda-device", str(gpu), "--parent-watch"],
-        log, {"MUJOCO_GL": "egl", "PYOPENGL_PLATFORM": "egl",
-              # rlinf.envs.libero.utils picks the benchmark module from LIBERO_TYPE at
-              # import time; the PRO suites (libero_*_task/swap/lan) only register there.
-              "LIBERO_TYPE": "pro", "ROBOT_PLATFORM": "LIBERO"},
-    )
-    res["spawn_s"] = round(time.time() - proc.started, 1)
+def checked_reset(client, args, seed):
+    expected = {"suite": args.suite, "task": args.task, "seed": seed, "max_episode_steps": 10000}
+    if client.call("env.get_env_meta") != expected:
+        raise ValueError(f"env server metadata disagrees with requested task or seed {seed}")
+    obs, _ = client.call("env.reset", timeout_s=RESET_TIMEOUT_S)
+    return obs
+
+
+def reset_snapshot(client, obs):
+    import numpy as np
+
+    # Host-only evidence. The planner must never receive object-state.
+    raw = client.call("env.raw_obs", timeout_s=RESET_TIMEOUT_S)
+    physical = {key: np.asarray(raw[key], dtype=np.float64)
+                for key in ("object-state", "robot0_proprio-state")}
+    if any(value.size == 0 or not np.isfinite(value).all() for value in physical.values()):
+        raise ValueError("missing or nonfinite reset state")
+    images = {key: (obs[key].shape, str(obs[key].dtype), hashlib.sha256(obs[key].tobytes()).digest())
+              for key in ("main_images", "wrist_images")}
+    return physical, images
+
+
+def save_rgb(image, path):
+    import numpy as np
+    from PIL import Image
+
+    if not isinstance(image, np.ndarray) or image.ndim != 3 or image.shape[-1] != 3:
+        raise ValueError(f"expected an RGB camera frame for {path.name}")
+    if image.dtype != np.uint8:
+        scale = 255 if image.max() <= 1 else 1
+        image = np.clip(image * scale, 0, 255).astype(np.uint8)
+    Image.fromarray(image).save(path)
+
+
+def check_env(args, out, stage):
+    import numpy as np
+
+    seed = args.seed_a
+    checks = stage["asserts"]
+    started = time.monotonic()
+    with env_server(args, seed, out / "logs" / f"env_server_seed{seed}.log") as client:
+        stage["ready_s"] = round(time.monotonic() - started, 1)
+        obs = checked_reset(client, args, seed)
+        checks["env_meta_matches"] = True
+        stage["task_language"] = client.call("env.get_task_language")
+        checks["task_language_present"] = bool(stage["task_language"])
+        save_rgb(obs["main_images"], out / f"reset_seed{seed}.png")
+        checks["reset_returns_image"] = True
+        initial = reset_snapshot(client, obs)
+
+        rgb, depth = client.call("env.render_camera",
+                                 kwargs={"camera_name": "agentview", "height": 1024,
+                                         "width": 1024, "depth": True},
+                                 timeout_s=RENDER_TIMEOUT_S)
+        # RPent saves high-resolution agentview captures bottom-to-top.
+        save_rgb(rgb[::-1], out / f"render1024_seed{seed}.png")
+        stage["render_image_shape"] = list(rgb.shape)
+        stage["render_pixel_std"] = float(rgb.std())
+        checks["render_returns_image"] = rgb.shape == (1024, 1024, 3)
+        scale = 255 if rgb.dtype != np.uint8 and rgb.max() <= 1 else 1
+        checks["render_not_blank"] = bool(stage["render_pixel_std"] * scale > 2.0)
+        depth = np.asarray(depth).squeeze()
+        checks["render_returns_depth"] = depth.shape == rgb.shape[:2] and bool(np.isfinite(depth).all())
+
+        step_obs, reward, terminated, truncated, _ = client.call(
+            "env.step", args=(np.zeros(ACTION_DIM),), timeout_s=120)
+        save_rgb(step_obs["main_images"], out / f"after_step_seed{seed}.png")
+        stage["step_reward"] = float(reward)
+        stage["step_terminated"] = bool(terminated)
+        checks["step_not_terminated_at_start"] = not (bool(terminated) or bool(truncated))
+        if checks["step_not_terminated_at_start"]:
+            chunk_obs, _, terms, truncs, _ = client.call(
+                "env.chunk_step", args=(np.zeros((CHUNK, ACTION_DIM)),), timeout_s=240)
+            checks["chunk_step_gym5tuple"] = (chunk_obs["main_images"].shape == obs["main_images"].shape
+                                              and np.shape(terms) == np.shape(truncs) == (CHUNK,))
+        return initial
+
+
+def check_determinism(args, out, initial, report):
+    import numpy as np
+
+    initial_state, initial_images = initial
+    for seed, repeat in ((args.seed_a, True), (args.seed_b, False)):
+        with env_server(args, seed, out / "logs" / f"env_server_seed{seed}_det.log") as client:
+            obs = checked_reset(client, args, seed)
+            state, images = reset_snapshot(client, obs)
+            if not repeat:
+                save_rgb(obs["main_images"], out / f"reset_seed{seed}.png")
+            if any(v.shape != initial_state[k].shape for k, v in state.items()):
+                raise ValueError("reset state dimensions changed")
+            deltas = {k: float(np.max(np.abs(v - initial_state[k]))) for k, v in state.items()}
+            detail = {"seed": seed, "state_atol": STATE_ATOL, "state_max_abs_diff": deltas,
+                      "pixel_diff_keys": sorted(k for k in images if images[k] != initial_images[k])}
+            if repeat:
+                report["determinism_same_seed"] = detail
+                report["asserts"]["same_seed_reproduces_physical_state"] = max(deltas.values()) <= STATE_ATOL
+            else:
+                report["determinism_diff_seed"] = detail
+                report["asserts"]["diff_seed_changes_object_state"] = deltas["object-state"] > STATE_ATOL
+
+
+def check_service(args, out, name, checkpoint_key, module, port):
+    checkpoint = os.environ.get(checkpoint_key)
+    if not checkpoint or not Path(checkpoint).exists():
+        return {"ready": False, "error": f"{checkpoint_key} unset or missing"}
+    log = Path("logs") / f"{name}_server.log"
+    env = {checkpoint_key + "_PATH": str(Path(checkpoint).resolve())}
+    started = time.monotonic()
     try:
-        client = HttpRpcClient(f"http://127.0.0.1:{port}")
-        proc.ready(client, ENV_TIMEOUT_S)
-        res["ready_s"] = round(time.time() - proc.started, 1)
-
-        meta = try_json_call(client, "env.get_env_meta")
-        res["env_meta"] = meta
-        res["asserts"]["env_meta_matches"] = meta == {
-            "suite": suite, "task": task, "seed": seed, "max_episode_steps": 10000}
-
-        lang = try_json_call(client, "env.get_task_language")
-        res["task_language"] = lang
-
-        obs, info = try_json_call(client, "env.reset", timeout_s=RESET_TIMEOUT_S)
-        res["obs_keys"] = summarize_obs(obs if isinstance(obs, dict) else {"obs": obs})
-        img = image_from(obs)
-        res["asserts"]["reset_returns_image"] = img is not None
-        if img is not None:
-            res["reset_image_shape"] = list(img.shape)
-            save_png(img, out / f"reset_seed{seed}.png")
-
-        render = try_json_call(client, "env.render_camera", "agentview", 1024, 1024, True,
-                               timeout_s=RENDER_TIMEOUT_S)
-        rimg = image_from(render)
-        res["asserts"]["render_returns_image"] = rimg is not None
-        if rimg is not None:
-            res["render_image_shape"] = list(rimg.shape)
-            res["render_pixel_std"] = float(rimg.std())
-            res["asserts"]["render_not_blank"] = bool(rimg.std() > 2.0)
-            save_png(rimg, out / f"render1024_seed{seed}.png")
-
-        step = try_json_call(client, "env.step", np.zeros(ACTION_DIM, dtype=np.float64),
-                             timeout_s=120.0)
-        res["asserts"]["step_gym5tuple"] = isinstance(step, (list, tuple)) and len(step) == 5
-        if res["asserts"]["step_gym5tuple"]:
-            sobs, rew, term, trunc, _ = step
-            res["step_reward"] = float(rew)
-            res["step_terminated"] = bool(term)
-            res["asserts"]["step_not_terminated_at_start"] = not bool(term)
-            simg = image_from(sobs)
-            if simg is not None:
-                save_png(simg, out / f"after_step_seed{seed}.png")
-
-        chunk = try_json_call(client, "env.chunk_step",
-                              np.zeros((CHUNK, ACTION_DIM), dtype=np.float64),
-                              timeout_s=240.0)
-        res["asserts"]["chunk_step_gym5tuple"] = isinstance(chunk, (list, tuple)) and len(chunk) == 5
-
-        res["ok"] = all(v is True for v in res["asserts"].values())
-        # keep the obs for determinism comparison
-        res["_reset_obs"] = {k: v for k, v in (obs if isinstance(obs, dict) else {}).items()
-                             if isinstance(v, np.ndarray)}
-        return res, proc, client
-    except Exception as exc:  # noqa: BLE001 — record and fail this lifecycle
-        res["error"] = f"{type(exc).__name__}: {exc}"
-        res["ok"] = False
-        return res, proc, None
+        with running_rpc(name, ["-m", module], port, args.gpu, env, out / log, 900):
+            return {"ready": True, "load_s": round(time.monotonic() - started, 1),
+                    "gpu_mib_at_ready": gpu_memory_mib(args.gpu)}
+    except Exception as exc:
+        return {"ready": False, "error": f"{type(exc).__name__}: {exc}", "log": log.as_posix()}
 
 
-def obs_fingerprint(obs: dict) -> dict:
-    return {k: (v.tobytes(), list(v.shape), str(v.dtype)) for k, v in obs.items()
-            if isinstance(v, np.ndarray) and v.ndim >= 2}
+def run_checks(args, out):
+    stage = {"suite": args.suite, "task": args.task, "seed": args.seed_a, "asserts": {}}
+    report = {"ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+              "gpu": args.gpu, "suite": args.suite, "task": args.task,
+              "stages": {"env_seed_a": stage}, "asserts": {}}
+    try:
+        initial = check_env(args, out, stage)
+        stage["ok"] = bool(stage["asserts"]) and all(stage["asserts"].values())
+    except Exception as exc:
+        stage.update(ok=False, error=f"{type(exc).__name__}: {exc}")
+    checks = report["asserts"]
+    checks.update(stage["asserts"])
+    checks["env_lifecycle_completed"] = stage["ok"]
+    if stage["ok"] and not args.skip_determinism:
+        try:
+            check_determinism(args, out, initial, report)
+        except Exception as exc:
+            report["determinism_error"] = f"{type(exc).__name__}: {exc}"
+            checks["determinism_checked"] = False
+
+    report["env_ok"] = all(checks.values())
+    if not args.skip_services and report["env_ok"]:
+        services = report["stages"]["services"] = {}
+        for name, key, module, port in (
+            ("pi05", "PI05_CHECKPOINT", "pi05_vla_server", args.vla_port),
+            ("sam3", "SAM3_CHECKPOINT", "sam3_server", args.sam3_port),
+        ):
+            services[name] = check_service(args, out, name, key, "rpent.robots.components." + module, port)
+            checks[name + "_ready"] = services[name]["ready"]
+
+    if not report["env_ok"]:
+        report["verdict"] = "FAIL"
+    elif (not args.skip_determinism and not args.skip_services
+          and checks.get("same_seed_reproduces_physical_state") and checks.get("diff_seed_changes_object_state")
+          and checks.get("pi05_ready") and checks.get("sam3_ready")):
+        report["verdict"] = "PASS"
+    else:
+        report["verdict"] = "PARTIAL"
+    return report
 
 
-def main() -> int:
+def gpu_memory_mib(gpu):
+    try:
+        txt = subprocess.check_output(["nvidia-smi", "--query-gpu=memory.used",
+                                       "--format=csv,noheader,nounits", "-i", str(gpu)], text=True)
+        return int(txt.strip())
+    except (OSError, ValueError, subprocess.CalledProcessError):
+        return None
+
+
+def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--gpu", type=int, default=1)
     ap.add_argument("--suite", default="libero_spatial_task")
@@ -198,154 +246,16 @@ def main() -> int:
     ap.add_argument("--port", type=int, default=18901)
     ap.add_argument("--vla-port", type=int, default=18301)
     ap.add_argument("--sam3-port", type=int, default=18401)
-    ap.add_argument("--out", required=True)
+    ap.add_argument("--out", required=True, type=Path)
     ap.add_argument("--skip-services", action="store_true")
     ap.add_argument("--skip-determinism", action="store_true")
     args = ap.parse_args()
-
-    rpent_dir = Path(os.environ["RPENT_DIR"]).resolve()
-    pi05 = os.environ.get("PI05_CHECKPOINT")
-    sam3 = os.environ.get("SAM3_CHECKPOINT")
-    out = Path(args.out)
-    out.mkdir(parents=True, exist_ok=True)
-    report: dict = {
-        "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-        "gpu": args.gpu, "suite": args.suite, "task": args.task,
-        "rpent_dir": str(rpent_dir),
-        "pi05_checkpoint": pi05, "sam3_checkpoint": sam3,
-        "stages": {}, "asserts": {},
-    }
-
-    # --- stage 1: env lifecycle on seed A ------------------------------------
-    res_a, proc_a, client_a = check_env(args.gpu, args.suite, args.task, args.seed_a,
-                                        args.port, out, rpent_dir)
-    report["stages"]["env_seed_a"] = {k: v for k, v in res_a.items() if not k.startswith("_")}
-    report["asserts"].update(res_a["asserts"])
-    env_a_ok = res_a.get("ok", False)
-
-    # --- stage 2: fixed-init determinism -------------------------------------
-    if env_a_ok and not args.skip_determinism:
-        proc_a.stop()
-        time.sleep(2)
-        fp_a = obs_fingerprint(res_a.get("_reset_obs", {}))
-        try:
-            # respawn with the SAME seed -> reset obs must be byte-identical
-            proc_c = Proc("env_server", [sys.executable, str(rpent_dir / "robots" / "libero" / "env_server.py"),
-                          "--transport", "http", "--host", "127.0.0.1", "--port", str(args.port),
-                          "--suite", args.suite, "--task", str(args.task), "--seed", str(args.seed_a),
-                          "--cuda-device", str(args.gpu), "--parent-watch"],
-                          out / "logs" / f"env_server_seed{args.seed_a}_det.log",
-                          {"MUJOCO_GL": "egl", "PYOPENGL_PLATFORM": "egl"})
-            c = HttpRpcClient(f"http://127.0.0.1:{args.port}")
-            proc_c.ready(c, ENV_TIMEOUT_S)
-            obs_c, _ = try_json_call(c, "env.reset", timeout_s=RESET_TIMEOUT_S)
-            fp_c = obs_fingerprint(obs_c if isinstance(obs_c, dict) else {})
-            shared = set(fp_a) & set(fp_c)
-            diffs = [k for k in shared if fp_a[k] != fp_c[k]]
-            same = bool(shared) and not diffs
-            report["determinism_same_seed"] = {
-                "identical": same, "compared_keys": sorted(shared), "diff_keys": diffs}
-            report["asserts"]["same_seed_identical_reset_obs"] = same
-            proc_c.stop()
-            time.sleep(2)
-
-            # respawn with a DIFFERENT seed -> reset obs must differ (fixed-init semantics)
-            proc_d = Proc("env_server", [sys.executable, str(rpent_dir / "robots" / "libero" / "env_server.py"),
-                          "--transport", "http", "--host", "127.0.0.1", "--port", str(args.port),
-                          "--suite", args.suite, "--task", str(args.task), "--seed", str(args.seed_b),
-                          "--cuda-device", str(args.gpu), "--parent-watch"],
-                          out / "logs" / f"env_server_seed{args.seed_b}.log",
-                          {"MUJOCO_GL": "egl", "PYOPENGL_PLATFORM": "egl"})
-            d = HttpRpcClient(f"http://127.0.0.1:{args.port}")
-            proc_d.ready(d, ENV_TIMEOUT_S)
-            obs_d, _ = try_json_call(d, "env.reset", timeout_s=RESET_TIMEOUT_S)
-            img_d = image_from(obs_d)
-            if img_d is not None:
-                save_png(img_d, out / f"reset_seed{args.seed_b}.png")
-            fp_d = obs_fingerprint(obs_d if isinstance(obs_d, dict) else {})
-            shared_d = set(fp_a) & set(fp_d)
-            diff_d = [k for k in shared_d if fp_a[k] != fp_d[k]]
-            different = bool(shared_d) and bool(diff_d)
-            report["determinism_diff_seed"] = {"different": different, "diff_keys": diff_d}
-            report["asserts"]["diff_seed_different_reset_obs"] = different
-            proc_d.stop()
-        except Exception as exc:  # noqa: BLE001
-            report["determinism_error"] = f"{type(exc).__name__}: {exc}"
-            report["asserts"]["determinism_checked"] = False
-    elif env_a_ok:
-        report["asserts"]["determinism_skipped"] = True
-    if proc_a.p.poll() is None:
-        proc_a.stop()
-
-    # --- stage 3: executor + perception readiness ----------------------------
-    if not args.skip_services:
-        services: dict = {}
-        if pi05 and Path(pi05).exists():
-            t0 = time.time()
-            vla = Proc("pi05", [sys.executable, "-m", "rpent.robots.components.pi05_vla_server",
-                                "--transport", "http", "--host", "127.0.0.1",
-                                "--port", str(args.vla_port), "--cuda-device", str(args.gpu)],
-                       out / "logs" / "pi05_server.log",
-                       {"PI05_CHECKPOINT_PATH": pi05})
-            try:
-                vla.ready(HttpRpcClient(f"http://127.0.0.1:{args.vla_port}"), 900)
-                services["pi05"] = {"ready": True, "load_s": round(time.time() - t0, 1)}
-                report["asserts"]["pi05_ready"] = True
-            except Exception as exc:  # noqa: BLE001
-                services["pi05"] = {"ready": False, "error": str(exc)[:300],
-                                    "log": str(out / "logs" / "pi05_server.log")}
-                report["asserts"]["pi05_ready"] = False
-            services["pi05"]["gpu_mib_at_ready"] = gpu_memory_mib(args.gpu)
-            vla.stop()
-        else:
-            services["pi05"] = {"ready": False, "error": "PI05_CHECKPOINT unset or missing"}
-            report["asserts"]["pi05_ready"] = False
-
-        if sam3 and Path(sam3).exists():
-            t0 = time.time()
-            s3 = Proc("sam3", [sys.executable, "-m", "rpent.robots.components.sam3_server",
-                               "--transport", "http", "--host", "127.0.0.1",
-                               "--port", str(args.sam3_port), "--cuda-device", str(args.gpu)],
-                      out / "logs" / "sam3_server.log",
-                      {"SAM3_CHECKPOINT_PATH": sam3})
-            try:
-                s3.ready(HttpRpcClient(f"http://127.0.0.1:{args.sam3_port}"), 900)
-                services["sam3"] = {"ready": True, "load_s": round(time.time() - t0, 1)}
-                report["asserts"]["sam3_ready"] = True
-            except Exception as exc:  # noqa: BLE001
-                services["sam3"] = {"ready": False, "error": str(exc)[:300],
-                                    "log": str(out / "logs" / "sam3_server.log")}
-                report["asserts"]["sam3_ready"] = False
-            services["sam3"]["gpu_mib_at_ready"] = gpu_memory_mib(args.gpu)
-            s3.stop()
-        else:
-            services["sam3"] = {"ready": False, "error": "SAM3_CHECKPOINT unset or missing"}
-            report["asserts"]["sam3_ready"] = False
-        report["stages"]["services"] = services
-
-    # --- verdict ---------------------------------------------------------------
-    core = [v for k, v in report["asserts"].items() if not k.startswith(("pi05", "sam3"))]
-    report["env_ok"] = bool(core) and all(core)
-    report["verdict"] = ("PASS" if (report["env_ok"]
-                                    and report["asserts"].get("pi05_ready")
-                                    and report["asserts"].get("sam3_ready"))
-                         else "PARTIAL" if report["env_ok"] else "FAIL")
-    report_path = out / "p0_env_check.json"
-    report_path.write_text(json.dumps(report, indent=2, default=str) + "\n")
-    print(json.dumps({"verdict": report["verdict"], "report": str(report_path)}, indent=2))
-    for k, v in report["asserts"].items():
-        print(f"  {'PASS' if v is True else 'SKIP' if k.endswith('skipped') else 'FAIL'} {k}")
-    return 0 if report["verdict"] == "PASS" else (1 if report["verdict"] == "FAIL" else 2)
-
-
-def gpu_memory_mib(gpu: int) -> int | None:
-    try:
-        txt = subprocess.check_output(
-            ["nvidia-smi", "--query-gpu=memory.used", "--format=csv,noheader,nounits",
-             "-i", str(gpu)], text=True)
-        return int(txt.strip().splitlines()[0])
-    except Exception:  # noqa: BLE001
-        return None
+    args.out.mkdir(parents=True, exist_ok=True)
+    report = run_checks(args, args.out)
+    report_path = args.out / "p0_env_check.json"
+    report_path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    print(json.dumps({"verdict": report["verdict"], "report": str(report_path)}))
+    return {"PASS": 0, "PARTIAL": 2, "FAIL": 1}[report["verdict"]]
 
 
 if __name__ == "__main__":

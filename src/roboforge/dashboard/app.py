@@ -10,6 +10,7 @@ from __future__ import annotations
 import csv
 import json
 import subprocess
+import sys
 from collections import defaultdict
 from pathlib import Path
 
@@ -20,8 +21,11 @@ from roboforge.dashboard import ops
 
 REPO = Path(__file__).resolve().parents[3]
 STATIC = Path(__file__).resolve().parent / "static"
+# Use the same failure classification as the pinned RPent evaluation adapter.
+sys.path.append(str(REPO / "third_party" / "AgenticRoboRL" / "rl"))
+from adapters.rpent_libero import classify_failure
 
-IMAGE_EXTS = {".png", ".jpg", ".jpeg"}
+IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp"}
 TEXT_EXTS = {".log", ".txt", ".json", ".jsonl", ".md", ".yaml", ".yml", ".csv"}
 
 app = FastAPI(title="RoboTraceForge dashboard", docs_url=None, redoc_url=None)
@@ -30,7 +34,7 @@ app = FastAPI(title="RoboTraceForge dashboard", docs_url=None, redoc_url=None)
 def _safe_path(rel: str, *, text_ok: bool = True, image_ok: bool = True) -> Path:
     """Resolve rel under REPO; refuse traversal and non-evidence extensions."""
     p = (REPO / rel).resolve()
-    if not str(p).startswith(str(REPO)) or ".git" in p.parts:
+    if not p.is_relative_to(REPO) or ".git" in p.parts:
         raise HTTPException(400, "path escapes repository")
     if p.suffix.lower() in IMAGE_EXTS and image_ok:
         return p
@@ -41,7 +45,7 @@ def _safe_path(rel: str, *, text_ok: bool = True, image_ok: bool = True) -> Path
 
 @app.get("/", response_class=HTMLResponse)
 def index():
-    return HTMLResponse((STATIC / "index.html").read_text())
+    return HTMLResponse((STATIC / "index.html").read_text(encoding="utf-8"))
 
 
 @app.get("/api/overview")
@@ -112,9 +116,12 @@ def episodes():
 
 @app.get("/api/episode/detail")
 def episode_detail(path: str = Query(...)):
-    p = _safe_path(path)
-    if not p.exists():
-        raise HTTPException(404, path)
+    p = (REPO / path).resolve()
+    if not p.is_relative_to(REPO / "runs") or ".git" in p.parts:
+        raise HTTPException(400, "episode must be under runs")
+    if not p.is_dir() or not (list(p.glob("transcript_*.json")) or
+                              (p / "episode_done.json").is_file() or (p / "result.json").is_file()):
+        raise HTTPException(404, "episode not found")
     detail: dict = {"path": str(p.relative_to(REPO))}
     for name in ("transcript.json", "result.json", "episode_done.json"):
         f = p / name
@@ -157,7 +164,7 @@ def logtail(path: str = Query(...), lines: int = Query(200, le=2000)):
 
 def _pilot_val_inits() -> tuple[str, list[int]]:
     tasks_file = REPO / "configs/harness/tasks_pilot.jsonl"
-    for line in tasks_file.read_text().splitlines():
+    for line in tasks_file.read_text(encoding="utf-8").splitlines():
         line = line.strip()
         if not line or line.startswith("#"):
             continue
@@ -199,7 +206,7 @@ def ops_status():
 
 def _read_json(path: Path):
     try:
-        return json.loads(path.read_text())
+        return json.loads(path.read_text(encoding="utf-8"))
     except Exception:  # noqa: BLE001
         return None
 
@@ -231,7 +238,7 @@ def _stage_lines():
     prog = REPO / "PROGRESS.md"
     if not prog.exists():
         return []
-    return [l.rstrip() for l in prog.read_text().splitlines()][:60]
+    return [l.rstrip() for l in prog.read_text(encoding="utf-8").splitlines()][:60]
 
 
 def _scan_episodes() -> list[dict]:
@@ -259,21 +266,22 @@ def _scan_episodes() -> list[dict]:
             continue
         ep: dict = {"path": rel, "run": rel_parts[0] if rel_parts else ""}
         # parse the rpent_libero layout: local/<suite>/task_XX/seed_XXX/attempt_XX
-        m = [p for p in rel_parts if p.startswith("local/")]
-        if len(rel_parts) >= 5 and rel_parts[0] == "local":
-            ep.update({"suite": rel_parts[1], "task": rel_parts[2], "seed": rel_parts[3],
-                       "attempt": rel_parts[4]})
+        if len(rel_parts) >= 5 and rel_parts[-5] == "local":
+            ep.update(dict(zip(("suite", "task", "seed", "attempt"), rel_parts[-4:])))
         solved = None
         transcripts = sorted(d.glob("transcript_*.json"))
         if transcripts:
             t = _read_json(transcripts[-1]) or {}
             ep["model"] = t.get("model")
-            if "solved" in t:
-                solved = bool(t["solved"])
+            if isinstance(t.get("solved"), bool) and classify_failure(t.get("agent_error")) != "infrastructure":
+                solved = t["solved"]
             ep["agent_error"] = t.get("agent_error")
         result = _read_json(d / "result.json") if (d / "result.json").exists() else None
-        if solved is None and result is not None:
-            solved = bool(result.get("solved", result.get("reward") == 1.0))
+        if solved is None and result is not None and result.get("valid", True):
+            if isinstance(result.get("solved"), bool):
+                solved = result["solved"]
+            elif result.get("reward") is not None:
+                solved = result["reward"] == 1.0
         done = (d / "episode_done.json").exists()
         ep.update({"solved": solved, "done": done,
                    "status": ("solved" if solved is True else

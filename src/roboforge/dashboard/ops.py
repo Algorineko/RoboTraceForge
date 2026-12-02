@@ -1,240 +1,250 @@
-"""Interactive operations for the local dashboard (single-active-op, loopback only).
-
-Two operations, both running project scripts as background subprocesses:
-  - p0_env_check: real EGL reset/render/step verification (no API spend).
-  - teacher_episode: ONE teacher eval episode through the pilot harness variant
-    (paid API; refuses unless the cost gate passes).
-
-Only one operation runs at a time; its state is tracked in-process. Logs tail from
-the run directory; the teacher episode's cost is gated via src.roboforge.api_gate.
-"""
+"""Launch and observe one P0 check or one recorded teacher validation episode."""
 from __future__ import annotations
 
 import json
 import os
-import shlex
+import re
+import signal
+import socket
 import subprocess
+import sys
 import threading
 import time
+import urllib.request
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
+import yaml
 from fastapi import HTTPException
 
-# Repository root (same resolution as app.py; defined here to avoid a circular import).
+from roboforge import api_gate
+
 REPO = Path(__file__).resolve().parents[3]
-
-# Env hygiene: never let another project's session variables leak into our runs.
-_STRIPPED = ("LIBERO_CONFIG_PATH", "LIBERO_HOME", "LIBERO_PYTHON")
+_RUNTIME_PATHS = ("RPENT_DIR", "RPENT_ENV", "PI05_CHECKPOINT", "SAM3_CHECKPOINT")
 
 
-def _clean_env(extra: dict | None = None) -> dict:
-    env = {k: v for k, v in os.environ.items() if k not in _STRIPPED}
-    env["XDG_CACHE_HOME"] = os.path.expanduser("~/.cache")
-    env.pop("CUDA_VISIBLE_DEVICES", None)  # servers/eps pin devices themselves
+def _clean_env() -> dict[str, str]:
+    env = dict(os.environ)
+    for key in ("LIBERO_CONFIG_PATH", "LIBERO_HOME", "LIBERO_PYTHON", "CUDA_VISIBLE_DEVICES"):
+        env.pop(key, None)
     dotenv = REPO / ".env"
-    if dotenv.exists():
-        for line in dotenv.read_text().splitlines():
+    if dotenv.is_file():
+        for line in dotenv.read_text(encoding="utf-8").splitlines():
             line = line.strip()
             if line and not line.startswith("#") and "=" in line:
-                k, v = line.split("=", 1)
-                env.setdefault(k.strip(), v.strip())
-    if extra:
-        env.update(extra)
+                key, value = line.split("=", 1)
+                env.setdefault(key.strip(), value.strip())
+    env.pop("CUDA_VISIBLE_DEVICES", None)  # RPent pins devices per process.
+    # local_ctl changes cwd to RPENT_DIR before starting the services and agent.
+    for key in _RUNTIME_PATHS:
+        if env.get(key):
+            env[key] = str((REPO / Path(env[key]).expanduser()).resolve())
+    no_proxy = env.get("no_proxy") or env.get("NO_PROXY", "")
+    env["NO_PROXY"] = env["no_proxy"] = ",".join(filter(None, ["localhost", "127.0.0.1", no_proxy]))
     return env
 
 
 class OpState:
     def __init__(self):
-        self.lock = threading.Lock()
+        self.lock = threading.RLock()
         self.procs: list[subprocess.Popen] = []
         self.kind: str | None = None
         self.run_dir: str | None = None
         self.started: float | None = None
-        self.returncode: int | None = None
         self.detail: dict = {}
 
     def snapshot(self) -> dict:
         with self.lock:
-            live = [p for p in self.procs if p.poll() is None]
-            running = bool(live)
-            if self.procs and not live and self.returncode is None:
-                self.returncode = self.procs[-1].returncode
+            running = any(p.poll() is None for p in self.procs)
             return {
                 "kind": self.kind,
                 "run_dir": self.run_dir,
                 "running": running,
-                "returncode": self.returncode,
+                "returncode": self.procs[-1].poll() if self.procs and not running else None,
                 "elapsed_s": round(time.time() - self.started, 1) if self.started else None,
-                "detail": self.detail,
+                "detail": dict(self.detail),
             }
 
 
 STATE = OpState()
 
 
-def _spawn(cmd: list[str], log_path: Path, env_extra: dict | None = None) -> subprocess.Popen:
-    log_path.parent.mkdir(parents=True, exist_ok=True)
-    log = open(log_path, "ab")
-    return subprocess.Popen(
-        cmd, cwd=str(REPO), stdout=log, stderr=subprocess.STDOUT,
-        stdin=subprocess.DEVNULL, env=_clean_env(env_extra), start_new_session=True)
+def _spawn(cmd: list[str], log_path: Path, env: dict[str, str]) -> subprocess.Popen:
+    with log_path.open("ab") as log:
+        return subprocess.Popen(cmd, cwd=REPO, stdout=log, stderr=subprocess.STDOUT,
+                                stdin=subprocess.DEVNULL, env=env, start_new_session=True)
 
 
-def _start(kind: str, procs: list[subprocess.Popen], run_dir: Path, detail: dict):
+@contextmanager
+def _launch(kind: str, prefix: str, detail: dict):
+    """Reserve the dashboard slot before spawning any subprocess."""
     with STATE.lock:
         if any(p.poll() is None for p in STATE.procs):
-            raise HTTPException(409, f"operation {STATE.kind!r} is still running; stop it first")
-        run_dir.mkdir(parents=True, exist_ok=True)
-        STATE.procs = procs
-        STATE.kind = kind
-        STATE.run_dir = str(run_dir.relative_to(REPO))
+            raise HTTPException(409, f"operation {STATE.kind!r} is still running")
+        ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+        run_dir = REPO / "runs" / f"{prefix}{ts}"
+        run_dir.mkdir(parents=True)
+        STATE.kind, STATE.detail = kind, detail
+        STATE.run_dir = run_dir.relative_to(REPO).as_posix()
+        STATE.procs = []
         STATE.started = time.time()
-        STATE.returncode = None
-        STATE.detail = detail
-        return STATE.snapshot()
+        try:
+            yield run_dir
+        except Exception:
+            for proc in reversed(STATE.procs):
+                if proc.poll() is None:
+                    proc.terminate()
+                    proc.wait()
+            raise
+
+
+def _check_runtime(env: dict) -> None:
+    for key in _RUNTIME_PATHS:
+        if not env.get(key) or not Path(env[key]).exists():
+            raise HTTPException(400, f"{key} missing or not installed (see docs/setup.md)")
+    if not (Path(env["RPENT_ENV"]) / "bin" / "python").is_file():
+        raise HTTPException(400, "RPENT_ENV has no bin/python")
 
 
 def run_env_check(gpu: int) -> dict:
-    ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    run_dir = REPO / "runs" / f"p0-real-dashboard-{ts}"
-    rpent_env = (REPO / ".env").exists() and _read_env_key("RPENT_ENV")
-    if not rpent_env or not Path(rpent_env).exists():
-        raise HTTPException(400, "RPENT_ENV missing or not built (see docs/setup.md)")
-    cmd = ["bash", "scripts/p0_env_check.sh", "--gpu", str(gpu), "--out", str(run_dir)]
+    env = _clean_env()
+    _check_runtime(env)
     detail = {"gpu": gpu, "suite": "libero_spatial_task", "task": 0}
-    proc = _spawn(cmd, run_dir / "op.log")
-    return _start("env_check", [proc], run_dir, detail)
+    with _launch("env_check", "p0-real-dashboard-", detail) as run_dir:
+        cmd = ["bash", "scripts/p0_env_check.sh", "--gpu", str(gpu), "--out", str(run_dir)]
+        STATE.procs.append(_spawn(cmd, run_dir / "op.log", env))
+        return STATE.snapshot()
 
 
-def _read_env_key(key: str) -> str | None:
-    dotenv = REPO / ".env"
-    if not dotenv.exists():
-        return None
-    for line in dotenv.read_text().splitlines():
-        if line.startswith(key + "="):
-            return line.split("=", 1)[1].strip()
-    return None
+def _close_gateway_after_eval(controller: subprocess.Popen, gateway: subprocess.Popen) -> None:
+    controller.wait()
+    if gateway.poll() is None:
+        gateway.terminate()
+    gateway.wait()
 
 
 def run_teacher_episode(task_id: str, init_id: int, gpu: int) -> dict:
-    """One recorded teacher eval episode. Spawns the collection gateway (which
-    records every planner call for distillation), then local_ctl eval pointed AT
-    the gateway; model.url in the derived config is the gateway, so the provider
-    key never reaches the harness process."""
-    import sys as _sys
-
-    _sys.path.insert(0, str(REPO / "src"))
-    from roboforge import api_gate
-
-    env_over = {"QINIU_API_KEY": os.environ.get("QINIU_API_KEY", ""),
-                "RTF_ALLOW_PAID_API": os.environ.get("RTF_ALLOW_PAID_API", ""),
-                "RTF_API_BUDGET_CNY": os.environ.get("RTF_API_BUDGET_CNY", "")}
-    for k in list(env_over):
-        dotenv_val = _read_env_key(k)
-        if dotenv_val:
-            env_over[k] = dotenv_val
-    # worst case: one episode ~100 planner turns * ~2k in / ~0.5k out tokens
-    planned = 100 * (2000 / 1000 * 0.001 + 500 / 1000 * 0.003)
-    gate = api_gate.gate_status(env=env_over, ledger_path=REPO / "reports/api_ledger.json",
-                               planned_cost_cny=planned)
+    """Launch the selected held-out pilot init; only the recording gateway gets the key."""
+    env = _clean_env()
+    # Preliminary estimate. The gateway also checks the budget on each model call.
+    planned = api_gate.worst_case_probe_cost_cny(max_tokens_per_probe=500, n_probes=100)
+    gate = api_gate.gate_status(env=env, teacher_cfg=api_gate.load_teacher_config(REPO / "configs/teacher.yaml"),
+                               ledger_path=REPO / "reports/api_ledger.json", planned_cost_cny=planned)
     if not gate.ok:
         raise HTTPException(402, "cost gate refused: " + "; ".join(gate.reasons))
+    _check_runtime(env)
+    model = env.get("QINIU_MODEL") or "qwen/qwen3.8-flash-next"
+    # The pinned upstream substitutes the model id into its shell command.
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", model):
+        raise HTTPException(400, "QINIU_MODEL must be a provider/model identifier")
 
-    model = _read_env_key("QINIU_MODEL") or "qwen/qwen3.8-flash-next"
-    suite, task = task_id.rsplit("/", 1)
-    ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    run_dir = REPO / "runs" / f"teacher_live_{ts}"
-    run_dir.mkdir(parents=True, exist_ok=True)
-    gateway_dir = run_dir / "gateway"
+    config_dir = REPO / "configs/harness"
+    cfg = yaml.safe_load((config_dir / "rpent_teacher_api.yaml").read_text(encoding="utf-8"))
+    pilot_tasks = (config_dir / cfg["tasks"]).read_text(encoding="utf-8").splitlines()
+    rows = [json.loads(line) for line in pilot_tasks if line.strip() and not line.lstrip().startswith("#")]
+    pilot = next((row for row in rows
+                  if row["task_id"] == task_id and init_id in row.get("val_init_ids", [])), None)
+    if pilot is None:
+        raise HTTPException(400, "task or init_id outside the configured pilot validation split")
 
-    tasks_line = json.dumps({"task_id": task_id, "suite": suite, "task": int(task),
-                             # load_tasks requires non-empty init_ids even when eval
-                             # only reads val_init_ids; keep 1 unused training init.
-                             "init_ids": [11],
-                             "val_init_ids": [int(init_id)]})
-    cfg_src = (REPO / "configs/harness/rpent_teacher_api.yaml").read_text()
-    cfg_src = cfg_src.replace("tasks: tasks_pilot.jsonl", "tasks: tasks_live.jsonl", 1)
-    # planner goes through the recording gateway, not straight to the provider
-    gw_port = 18610 + gpu
-    cfg_src = cfg_src.replace("url: https://api.qnaigc.com",
-                              f"url: http://127.0.0.1:{gw_port}", 1)
-    (run_dir / "tasks_live.jsonl").write_text(tasks_line + "\n")
-    (run_dir / "harness.yaml").write_text(cfg_src)
-
-    rpent_env = _read_env_key("RPENT_ENV")
-    if not rpent_env or not Path(rpent_env).exists():
-        raise HTTPException(400, "RPENT_ENV missing or not built")
-
-    gateway_proc = _spawn(
-        [".venv/bin/python", "-m", "roboforge.gateway", "--port", str(gw_port),
-         "--session-dir", str(gateway_dir), "--model", model],
-        run_dir / "gateway.log")
-    _wait_healthz(gw_port, timeout_s=20)
-
-    vla_port, sam3_port, proxy_port = 18301 + gpu, 18401 + gpu, 18201 + gpu
-    ctl = _spawn(
-        [f"{rpent_env}/bin/python", "third_party/AgenticRoboRL/rl/local_ctl.py", "eval",
-         "--config", str(run_dir / "harness.yaml"), "--run-dir", str(run_dir),
-         "--weights", model, "--tag", "live", "--init-key", "val_init_ids",
-         "--var", f"gpu={gpu}", "--var", f"vla_port={vla_port}",
-         "--var", f"sam3_port={sam3_port}", "--var", f"proxy_port={proxy_port}"],
-        run_dir / "op.log")
+    gw_port, vla_port, sam3_port = 18610 + gpu, 18301 + gpu, 18401 + gpu
     detail = {"task_id": task_id, "init_id": init_id, "model": model, "gpu": gpu,
-              "gateway_port": gw_port,
-              "planned_cost_cny": round(planned, 4),
+              "gateway_port": gw_port, "planned_cost_cny": round(planned, 4),
               "budget_left_cny": round(gate.budget_cny - gate.spend_cny, 4)}
-    return _start("teacher_episode", [gateway_proc, ctl], run_dir, detail)
+    with _launch("teacher_episode", "teacher_live_", detail) as run_dir:
+        # Never connect an episode to a previous run's gateway or model services.
+        for port in (gw_port, vla_port, sam3_port):
+            try:
+                with socket.socket() as probe:
+                    probe.bind(("127.0.0.1", port))
+            except (OSError, OverflowError) as exc:
+                raise HTTPException(409, f"service port {port} unavailable") from exc
+
+        cfg["model"]["url"] = f"http://127.0.0.1:{gw_port}"
+        cfg["tasks"] = "tasks_live.jsonl"
+        row = {**pilot, "val_init_ids": [init_id], "repeats": 1}
+        (run_dir / cfg["tasks"]).write_text(json.dumps(row) + "\n", encoding="utf-8")
+        (run_dir / "harness.yaml").write_text(yaml.safe_dump(cfg, sort_keys=False), encoding="utf-8")
+
+        gateway = _spawn(
+            [sys.executable, "-m", "roboforge.gateway", "--port", str(gw_port),
+             "--session-dir", str(run_dir / "gateway"), "--model", model],
+            run_dir / "gateway.log", env)
+        STATE.procs.append(gateway)
+        _wait_healthz(gw_port, gateway)
+        controller_env = dict(env)
+        controller_env.pop("QINIU_API_KEY", None)
+        controller_env["OPENAI_API_KEY"] = "local-gateway"
+        controller = _spawn(
+            [sys.executable, "third_party/AgenticRoboRL/rl/local_ctl.py", "eval",
+             "--config", str(run_dir / "harness.yaml"), "--run-dir", str(run_dir),
+             "--weights", model, "--tag", "live", "--init-key", "val_init_ids",
+             "--var", f"gpu={gpu}", "--var", f"vla_port={vla_port}", "--var", f"sam3_port={sam3_port}"],
+            run_dir / "op.log", controller_env)
+        STATE.procs.append(controller)
+        threading.Thread(target=_close_gateway_after_eval, args=(controller, gateway), daemon=True).start()
+        return STATE.snapshot()
 
 
-def _wait_healthz(port: int, timeout_s: float = 20.0) -> None:
-    import time as _time
-    import urllib.request as _ur
-
-    deadline = _time.time() + timeout_s
-    while _time.time() < deadline:
+def _wait_healthz(port: int, proc: subprocess.Popen, timeout_s: float = 20.0) -> None:
+    deadline = time.monotonic() + timeout_s
+    local = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    while time.monotonic() < deadline:
+        if proc.poll() is not None:
+            raise HTTPException(500, "collection gateway exited; see gateway.log")
         try:
-            with _ur.urlopen(f"http://127.0.0.1:{port}/healthz", timeout=2) as r:
-                if r.status == 200:
+            with local.open(f"http://127.0.0.1:{port}/healthz", timeout=2) as response:
+                if response.read() == b"ok":
                     return
-        except Exception:  # noqa: BLE001
-            _time.sleep(0.5)
-    raise HTTPException(500, "gateway did not become ready")
+        except OSError:
+            time.sleep(0.25)
+    raise HTTPException(500, "collection gateway did not become ready")
 
 
 def stop_op() -> dict:
     with STATE.lock:
-        live = [p for p in STATE.procs if p.poll() is None]
-        if not live:
+        if not any(p.poll() is None for p in STATE.procs):
             raise HTTPException(409, "no operation running")
-        if STATE.kind == "teacher_episode" and STATE.run_dir:
-            (REPO / STATE.run_dir / "STOP").touch()  # local_ctl graceful stop
-        for p in live:
+        if STATE.kind == "teacher_episode":
+            # local_ctl starts services in their own sessions. Let its finally
+            # block reap them; stopping the gateway prevents further paid calls.
+            STATE.detail["stop_requested"] = True
+            (REPO / STATE.run_dir / "STOP").touch()
+            gateway = STATE.procs[0]
+            if gateway.poll() is None:
+                gateway.terminate()
+        else:
             try:
-                os.killpg(os.getpgid(p.pid), 15)
-            except (ProcessLookupError, PermissionError):
-                p.terminate()
-        STATE.returncode = None  # resolved on next snapshot
+                os.killpg(STATE.procs[-1].pid, signal.SIGINT)
+            except ProcessLookupError:
+                pass
         return STATE.snapshot()
 
 
 def op_status() -> dict:
     snap = STATE.snapshot()
     if snap["run_dir"]:
+        run_dir = REPO / snap["run_dir"]
         for log_name in ("op.log", "episode.log"):
-            log = REPO / snap["run_dir"] / log_name
+            log = run_dir / log_name
             if log.exists():
-                data = log.read_bytes()[-200_000:]
-                snap["log_tail"] = data.decode(errors="replace").splitlines()[-60:]
+                with log.open("rb") as stream:
+                    stream.seek(max(0, log.stat().st_size - 200_000))
+                    snap["log_tail"] = stream.read().decode(errors="replace").splitlines()[-60:]
                 break
-        check = REPO / snap["run_dir"] / "p0_env_check.json"
-        if check.exists():
-            snap["env_check_result"] = json.loads(check.read_text())
-        manifest = REPO / snap["run_dir"] / "gateway" / "session.jsonl"
+        for key, path in (("env_check_result", run_dir / "p0_env_check.json"),
+                          ("eval_report", run_dir / "eval/live/report.json")):
+            if path.is_file():
+                snap[key] = json.loads(path.read_text(encoding="utf-8"))
+        manifest = run_dir / "gateway" / "session.jsonl"
         if manifest.exists():
-            turns = [json.loads(l) for l in manifest.read_text().splitlines() if l.strip()]
+            # A live writer may have flushed only a prefix of its final line.
+            with manifest.open(encoding="utf-8") as stream:
+                turns = [json.loads(line) for line in stream if line.endswith("\n") and line.strip()]
             snap["gateway"] = {
                 "turns_recorded": len(turns),
+                "successful_responses": sum(t.get("ok") is True for t in turns),
                 "spend_cny": round(sum(t.get("cost_cny", 0) for t in turns), 4),
                 "tool_call_turns": sum(1 for t in turns if t.get("has_tool_calls")),
                 "images_recorded": sum(len(t.get("image_refs", [])) for t in turns),

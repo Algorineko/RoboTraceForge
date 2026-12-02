@@ -20,3 +20,5 @@ bash scripts/smoke.sh --mode cpu
 [教师选型](docs/teacher.md)、[第三方归属](NOTICE)。原始日志只留本地 runs，公开台账单独跟踪。
 
 默认不调用收费 API，不下载大权重，不启动 GPU 作业。学生部署最终应独立于教师 API。
+
+单回合真实验证使用 `roboforge episode --gpu 1 --init-id 45`。该入口在配置好的 Linux GPU 主机上运行，调用收费教师并保存模型交互和仿真判定。环境验收与用量设置见 [setup](docs/setup.md)。
