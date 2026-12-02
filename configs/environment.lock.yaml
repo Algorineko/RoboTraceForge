@@ -17,12 +17,21 @@ agenticroborl:
 rpent:
   sha: f70d720ea45b8938b191258b38aa227265b177c7
   path: third_party/RPent
-  patches_state: validated_then_reverted_clean_checkout
+  patches_state: applied_both_2026-12-02 (write-tree c2cc16ec990cbacc506220b58ef5c7212d70e787, matches patches/rpent/README.md)
   intended_patch_order:
     - name: rpent_f70d720.patch
       sha256: 74380a09251aa42f516457b1f410415d7d7cd1aee84d661886c164e18b0860b7
     - name: rpent_f70d720_concurrency_fix.patch
       sha256: 5b81f9e8acb5ce18ec76513eb97dbb35269499be1cba70aa1c909cd8b614a97e
+rpent_env:
+  path: ~/miniconda3/envs/rtf-rpent
+  python: 3.11.18
+  install: pip install -e 'third_party/RPent[rlinf,libero-pro,sam3]' (editable; patches live)
+  notes: >-
+    pip 26.2.2 in this env resolves its cache to the full /data volume and ignores
+    --cache-dir/PIP_CACHE_DIR; installs must pass --no-cache-dir (builds then go to /tmp).
+    LIBERO_CONFIG_PATH/LIBERO_HOME/LIBERO_PYTHON leak from another project's session env;
+    scripts/env.sh unsets them so libero uses ~/.libero.
 models:
   teacher_revision: qwen/qwen3.8-flash-next (qiniu alias; inference_validated 2026-12-02, served id echoes the alias)
   student: Qwen/Qwen3.5-9B

@@ -1,0 +1,462 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RoboTraceForge — observation dashboard</title>
+<style>
+  :root { color-scheme: light; }
+  .viz-root {
+    --page: #f9f9f7; --surface: #fcfcfb;
+    --ink: #0b0b0b; --ink-2: #52514e; --muted: #898781;
+    --grid: #e1e0d9; --baseline: #c3c2b7; --border: rgba(11,11,11,0.10);
+    --series-1: #2a78d6;
+    --good: #0ca30c; --good-text: #006300;
+    --critical: #d03b3b; --warning: #fab219;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:where(:not([data-theme="light"])) .viz-root {
+      color-scheme: dark;
+      --page: #0d0d0d; --surface: #1a1a19;
+      --ink: #f0efec; --ink-2: #c3c2b7; --muted: #898781;
+      --grid: #2c2c2a; --baseline: #383835; --border: rgba(255,255,255,0.10);
+      --series-1: #3987e5;
+      --good: #0ca30c; --good-text: #0ca30c;
+      --critical: #d03b3b; --warning: #fab219;
+    }
+  }
+  :root[data-theme="dark"] .viz-root {
+    color-scheme: dark;
+    --page: #0d0d0d; --surface: #1a1a19;
+    --ink: #f0efec; --ink-2: #c3c2b7; --muted: #898781;
+    --grid: #2c2c2a; --baseline: #383835; --border: rgba(255,255,255,0.10);
+    --series-1: #3987e5;
+    --good: #0ca30c; --good-text: #0ca30c;
+    --critical: #d03b3b; --warning: #fab219;
+  }
+  .viz-root {
+    font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
+    background: var(--page); color: var(--ink);
+    margin: 0; padding: 24px; min-height: 100vh;
+  }
+  header { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; }
+  header h1 { font-size: 18px; margin: 0; }
+  header .sub { color: var(--ink-2); }
+  .theme-btn { margin-left: auto; }
+  button.theme-btn, select, .btn {
+    background: var(--surface); color: var(--ink); border: 1px solid var(--border);
+    border-radius: 8px; padding: 4px 10px; font: inherit; cursor: pointer;
+  }
+  .grid { display: grid; gap: 16px; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); margin-top: 16px; }
+  .card { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 16px 18px; }
+  .card h2 { font-size: 13px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--ink-2); margin: 0 0 12px; }
+  .tiles { display: flex; gap: 8px; flex-wrap: wrap; }
+  .tile { flex: 1 1 120px; min-width: 120px; }
+  .tile .val { font-size: 26px; font-weight: 600; }
+  .tile .lbl { font-size: 11.5px; color: var(--ink-2); margin-top: 2px; }
+  .tile .unit { font-size: 13px; color: var(--muted); font-weight: 400; }
+  .meter { height: 6px; background: var(--grid); border-radius: 3px; margin-top: 6px; overflow: hidden; }
+  .meter > div { height: 100%; background: var(--series-1); border-radius: 3px 0 0 3px; }
+  table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; font-size: 12.5px; }
+  th { text-align: left; color: var(--ink-2); font-weight: 500; padding: 4px 8px; border-bottom: 1px solid var(--baseline); white-space: nowrap; }
+  td { padding: 4px 8px; border-bottom: 1px solid var(--grid); white-space: nowrap; }
+  td.wrap { white-space: normal; word-break: break-all; }
+  tr:hover td { background: color-mix(in oklab, var(--series-1) 6%, transparent); cursor: pointer; }
+  .chip { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; padding: 1px 8px; border-radius: 999px; border: 1px solid var(--border); }
+  .chip .dot { width: 8px; height: 8px; border-radius: 50%; }
+  .chip.ok { color: var(--ink); } .chip.ok .dot { background: var(--good); }
+  .chip.bad { color: var(--ink); } .chip.bad .dot { background: var(--critical); }
+  .chip.warn { color: var(--ink); } .chip.warn .dot { background: var(--warning); }
+  .chip.unknown .dot { background: var(--muted); }
+  .probes { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 6px; }
+  .probes .chip { justify-content: flex-start; }
+  .gpurow { display: flex; gap: 16px; flex-wrap: wrap; }
+  .gpurow .tile { flex: 0 1 200px; }
+  .logbox { background: var(--page); border: 1px solid var(--border); border-radius: 8px; padding: 10px;
+            font: 12px/1.5 ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+            max-height: 320px; overflow: auto; white-space: pre-wrap; word-break: break-all; color: var(--ink-2); }
+  .stages { font: 12px/1.6 ui-monospace, Menlo, monospace; color: var(--ink-2); max-height: 140px; overflow: auto; white-space: pre-wrap; }
+  .imgs { display: flex; gap: 8px; overflow-x: auto; padding: 4px 0; }
+  .imgs img { height: 120px; border-radius: 8px; border: 1px solid var(--border); }
+  #tooltip { position: fixed; pointer-events: none; background: var(--surface); border: 1px solid var(--border);
+             border-radius: 8px; padding: 6px 10px; font-size: 12px; color: var(--ink);
+             box-shadow: 0 4px 16px rgba(0,0,0,0.18); display: none; z-index: 10; }
+  .muted { color: var(--muted); font-size: 12px; }
+  .bar-label { font: 11px system-ui; fill: var(--muted); }
+  .bar-value { font: 11px system-ui; fill: var(--ink-2); }
+  select.pathsel { max-width: 380px; }
+  .player { display: flex; gap: 16px; align-items: flex-start; flex-wrap: wrap; }
+  .player img.main { max-width: 560px; max-height: 460px; border-radius: 10px; border: 1px solid var(--border); background: var(--page); }
+  .player .side { flex: 1 1 240px; min-width: 240px; }
+  .pctl { display: flex; gap: 6px; align-items: center; margin: 8px 0; flex-wrap: wrap; }
+  .pctl input[type=range] { flex: 1 1 140px; accent-color: var(--series-1); }
+  .pctl button { padding: 3px 10px; }
+  .opsrow { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 10px; }
+  .opbtn { background: var(--surface); color: var(--ink); border: 1px solid var(--border); border-radius: 8px; padding: 6px 14px; font: inherit; cursor: pointer; }
+  .opbtn.primary { border-color: var(--series-1); color: var(--series-1); }
+  .opbtn.danger { border-color: var(--critical); color: var(--critical); }
+  .opbtn:disabled { opacity: 0.5; cursor: not-allowed; }
+  .opstatus { font-size: 12.5px; color: var(--ink-2); }
+  .oplog { background: var(--page); border: 1px solid var(--border); border-radius: 8px; padding: 8px;
+           font: 11.5px/1.45 ui-monospace, Menlo, monospace; max-height: 180px; overflow: auto;
+           white-space: pre-wrap; word-break: break-all; color: var(--ink-2); }
+</style>
+</head>
+<body class="viz-root">
+<header>
+  <h1>RoboTraceForge</h1>
+  <span class="sub">read-only observation · <span id="stamp">…</span></span>
+  <button class="theme-btn btn" id="themeToggle">Theme</button>
+  <span class="muted">auto-refresh 10s</span>
+</header>
+
+<div class="grid">
+  <div class="card" id="cardBudget"><h2>Budget</h2><div class="tiles" id="budgetTiles"></div></div>
+  <div class="card"><h2>GPU (live)</h2><div class="gpurow" id="gpuTiles"></div></div>
+  <div class="card"><h2>Teacher</h2><div id="teacherBox"></div></div>
+</div>
+
+<div class="grid">
+  <div class="card" style="grid-column: 1 / -1;"><h2>Teacher API probes (reports/teacher_check.json)</h2><div class="probes" id="probes"></div></div>
+</div>
+
+<div class="grid">
+  <div class="card" style="grid-column: 1 / -1;"><h2>Operations</h2>
+    <div class="opsrow">
+      <button class="opbtn" id="opEnvCheck">Run P0 env check (GPU 1)</button>
+      <span class="muted">val init</span>
+      <select id="opInit" class="btn"></select>
+      <button class="opbtn primary" id="opEpisode">Run 1 teacher episode (paid)</button>
+      <button class="opbtn danger" id="opStop" disabled>Stop</button>
+      <span class="opstatus" id="opStatus"></span>
+    </div>
+    <div class="oplog" id="opLog">no operation yet</div>
+  </div>
+  <div class="card" style="grid-column: 1 / -1;"><h2>Simulation view</h2>
+    <div class="player" id="player">
+      <img class="main" id="playerImg" alt="no frame">
+      <div class="side">
+        <div class="pctl">
+          <button class="opbtn" id="pPrev">◀</button>
+          <input type="range" id="pSlider" min="0" max="0" value="0">
+          <button class="opbtn" id="pNext">▶</button>
+          <button class="opbtn" id="pPlay">▶ auto</button>
+          <span class="muted" id="pCount">0 / 0</span>
+        </div>
+        <div class="muted" id="playerMeta">Click an episode row above to load its frames.</div>
+        <div class="oplog" id="playerList" style="max-height:140px"></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="grid">
+  <div class="card" style="grid-column: 1 / -1;"><h2>Episodes · success rate by task</h2>
+    <div id="rateChart"></div>
+    <p class="muted" id="epSummary"></p>
+  </div>
+</div>
+
+<div class="grid">
+  <div class="card" style="grid-column: 1 / -1;"><h2>Episodes (runs/)</h2><div style="overflow-x:auto" id="epTable"></div></div>
+  <div class="card" style="grid-column: 1 / -1;"><h2>Episode detail</h2>
+    <p class="muted">Click an episode row above.</p>
+    <div id="epDetail" class="muted"></div>
+    <div class="imgs" id="epImages"></div>
+    <div style="margin-top:8px"><select class="pathsel" id="logSel"></select></div>
+    <div class="logbox" id="logBox">—</div>
+  </div>
+</div>
+
+<div class="grid">
+  <div class="card" style="grid-column: 1 / -1;"><h2>Runs ledger (runs/ledger.csv)</h2><div style="overflow-x:auto" id="ledgerTable"></div></div>
+  <div class="card"><h2>PROGRESS.md</h2><div class="stages" id="stages"></div></div>
+</div>
+
+<div id="tooltip"></div>
+
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const tooltip = $("tooltip");
+
+/* theme toggle */
+$("themeToggle").onclick = () => {
+  const cur = document.documentElement.getAttribute("data-theme") ||
+              (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+  document.documentElement.setAttribute("data-theme", cur === "dark" ? "light" : "dark");
+};
+
+async function jget(url) {
+  const r = await fetch(url);
+  if (!r.ok) throw new Error(url + " -> " + r.status);
+  return r.json();
+}
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) =>
+  ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+
+function tile(val, lbl, unit, meterPct) {
+  return `<div class="tile"><div class="val">${esc(val)} <span class="unit">${esc(unit||"")}</span></div>
+    <div class="lbl">${esc(lbl)}</div>${meterPct!=null ? `<div class="meter"><div style="width:${Math.min(100,meterPct)}%"></div></div>` : ""}</div>`;
+}
+
+function chip(kind, label) {
+  const cls = {solved:"ok", ok:"ok", failed:"bad", rejected:"bad", running:"warn", PARTIAL:"warn", unknown:"unknown"}[kind] || "unknown";
+  const mark = {ok:"✓", solved:"✓", bad:"✕", failed:"✕", rejected:"✕", warn:"!", PARTIAL:"!", unknown:"·"}[cls] || "·";
+  return `<span class="chip ${cls}"><span class="dot"></span>${mark} ${esc(label)}</span>`;
+}
+
+async function refresh() {
+  try {
+    const ov = await jget("/api/overview");
+    $("stamp").textContent = new Date().toLocaleTimeString();
+
+    const b = ov.budget;
+    const gpuPct = 100 * (b.gpu_hours_used + b.gpu_hours_reserved) / Math.max(1, b.gpu_hours_limit);
+    const apiPct = 100 * ov.api_spend_cny / Math.max(0.01, b.api_cny_authorized);
+    $("budgetTiles").innerHTML =
+      tile(`${b.gpu_hours_used}+${b.gpu_hours_reserved}`, "GPU·h used+reserved (limit " + b.gpu_hours_limit + ")", "", gpuPct) +
+      tile(`${ov.api_spend_cny}`, "API spend, CNY (authorized " + b.api_cny_authorized + ")", "", apiPct) +
+      tile(`${ov.episodes_solved}/${ov.episodes_total}`, "episodes solved / total", "") +
+      tile(b.env_status ?? "—", "environment status", "");
+
+    const g = ov.gpu || [];
+    $("gpuTiles").innerHTML = g.map(x =>
+      tile(`${(x.used_mib/1024).toFixed(1)}G`, `GPU ${x.index} / ${(x.total_mib/1024).toFixed(0)}G · ${x.util_pct}%`, "", 100*x.used_mib/x.total_mib)
+    ).join("") || `<span class="muted">nvidia-smi unavailable</span>`;
+
+    const t = ov.teacher || {};
+    $("teacherBox").innerHTML =
+      `<div style="margin-bottom:8px"><strong>${esc(t.model)}</strong> · ${chip(t.status && t.status.startsWith("inference_validated") ? "ok" : "PARTIAL", t.status || "—")}</div>
+       <div class="muted">vision ${t.vision_ok ? "✓" : "—"} · native tool_calls ${t.tool_calls_native ? "✓" : "—"} · served as ${esc(t.served_model||"—")} · checked ${esc((t.checked_at||"").slice(0,19))}</div>
+       <div class="muted">paid_inference_enabled: ${t.paid_inference_enabled ? "true" : "false"} · budget ${t.api_budget_cny} CNY</div>`;
+
+    const tc = ov.teacher_check;
+    $("probes").innerHTML = tc ? Object.entries(tc.probes || {}).map(([k, v]) =>
+      chip(v.http_status === 200 ? "ok" : v.note && v.note.toLowerCase().includes("skipped") ? "unknown" : "rejected",
+           `${k} ${v.http_status ?? ""}`)
+    ).join("") : `<span class="muted">no teacher_check.json yet</span>`;
+
+    $("stages").textContent = (ov.stages || []).join("\n");
+
+    const eps = await jget("/api/episodes");
+    drawRateChart(eps);
+    drawEpTable(eps);
+  } catch (e) {
+    $("stamp").textContent = "refresh failed: " + e.message;
+  }
+}
+
+/* ---- per-task success rate: single series bar chart ---- */
+function drawRateChart(eps) {
+  const byTask = new Map();
+  for (const e of eps) {
+    if (e.solved == null) continue;
+    const key = e.suite ? `${e.suite}/${(e.task||"").replace("task_","")}` : e.run;
+    if (!byTask.has(key)) byTask.set(key, {s: 0, n: 0});
+    const t = byTask.get(key); t.n++; if (e.solved) t.s++;
+  }
+  const data = [...byTask.entries()].map(([k, v]) => ({task: k, rate: v.n ? v.s/v.n : 0, s: v.s, n: v.n}));
+  const host = $("rateChart");
+  $("epSummary").textContent = data.length
+    ? `${eps.length} episodes scanned from runs/ · ${data.length} task group(s) · click a bar's row in the table below`
+    : "no episode verdicts yet — collect or eval episodes will appear here";
+  if (!data.length) { host.innerHTML = ""; return; }
+
+  const W = Math.min(1100, Math.max(360, data.length * 90)), H = 190;
+  const m = {top: 14, right: 12, bottom: 34, left: 34};
+  const iw = W - m.left - m.right, ih = H - m.top - m.bottom;
+  const bw = Math.min(48, iw / data.length * 0.6);
+  let bars = "";
+  data.forEach((d, i) => {
+    const x = m.left + iw * (i + 0.5) / data.length - bw/2;
+    const h = Math.max(1, ih * d.rate);
+    const y = m.top + ih - h;
+    bars += `<g><rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${bw.toFixed(1)}" height="${h.toFixed(1)}" rx="4"
+      fill="var(--series-1)" data-tip="${esc(d.task)}: ${(100*d.rate).toFixed(0)}% (${d.s}/${d.n})"></rect>
+      <text class="bar-value" x="${(x+bw/2).toFixed(1)}" y="${(y-4).toFixed(1)}" text-anchor="middle">${(100*d.rate).toFixed(0)}%</text>
+      <text class="bar-label" x="${(x+bw/2).toFixed(1)}" y="${(m.top+ih+14).toFixed(1)}" text-anchor="middle">${esc(d.task.length>16 ? d.task.slice(0,15)+"…" : d.task)}</text></g>`;
+  });
+  host.innerHTML = `<svg viewBox="0 0 ${W} ${H}" width="100%" style="max-width:${W}px" role="img" aria-label="success rate by task">
+    <line x1="${m.left}" y1="${m.top+ih}" x2="${m.left+iw}" y2="${m.top+ih}" stroke="var(--baseline)"/>
+    <text class="bar-label" x="${m.left-4}" y="${m.top+4}" text-anchor="end">100%</text>
+    <text class="bar-label" x="${m.left-4}" y="${m.top+ih}" text-anchor="end">0%</text>
+    <line x1="${m.left}" y1="${m.top}" x2="${m.left}" y2="${m.top+ih}" stroke="var(--grid)"/>
+    ${bars}</svg>`;
+  host.querySelectorAll("rect[data-tip]").forEach((r) => {
+    r.addEventListener("mousemove", (ev) => {
+      tooltip.style.display = "block";
+      tooltip.textContent = r.getAttribute("data-tip");
+      tooltip.style.left = (ev.clientX + 14) + "px";
+      tooltip.style.top = (ev.clientY - 10) + "px";
+    });
+    r.addEventListener("mouseleave", () => { tooltip.style.display = "none"; });
+  });
+}
+
+/* ---- episode table ---- */
+let epRows = [];
+function drawEpTable(eps) {
+  epRows = eps;
+  $("epTable").innerHTML = eps.length ? `<table><thead><tr>
+      <th>status</th><th>run</th><th>suite</th><th>task</th><th>seed</th><th>attempt</th>
+      <th>model</th><th>imgs</th><th>path</th></tr></thead><tbody>` +
+    eps.slice(0, 300).map((e, i) => `<tr data-i="${i}">
+      <td>${chip(e.status, e.status)}</td>
+      <td>${esc(e.run)}</td><td>${esc(e.suite||"")}</td><td>${esc(e.task||"")}</td>
+      <td>${esc(e.seed||"")}</td><td>${esc(e.attempt||"")}</td>
+      <td>${esc(e.model||"")}</td><td>${e.n_images}</td>
+      <td class="wrap muted">${esc(e.path)}</td></tr>`).join("") +
+    `</tbody></table>` : `<p class="muted">No episodes yet. Run the teacher validation command from configs/harness/rpent_teacher_api.yaml once the real environment passes P0.</p>`;
+  $("epTable").querySelectorAll("tr[data-i]").forEach((tr) => {
+    tr.onclick = () => openEpisode(epRows[+tr.dataset.i].path);
+  });
+}
+
+async function openEpisode(path) {
+  const box = $("epDetail");
+  box.textContent = "loading…";
+  try {
+    const d = await jget("/api/episode/detail?path=" + encodeURIComponent(path));
+    const tr = d.transcript || {};
+    box.innerHTML = `<table><tbody>
+      <tr><th>path</th><td class="wrap">${esc(d.path)}</td></tr>
+      <tr><th>model</th><td>${esc(tr.model||d.result?.model||"")}</td></tr>
+      <tr><th>solved</th><td>${tr.solved!=null ? chip(tr.solved?"ok":"bad", String(tr.solved)) : (d.result ? chip((d.result.reward===1||d.result.solved)?"ok":"bad", JSON.stringify(d.result).slice(0,80)) : "—")}</td></tr>
+      ${tr.agent_error!=null ? `<tr><th>agent_error</th><td class="wrap">${esc(tr.agent_error)}</td></tr>` : ""}
+      ${tr.turns!=null ? `<tr><th>turns</th><td>${esc(tr.turns)}</td></tr>` : ""}
+      ${tr.duration_s!=null ? `<tr><th>duration_s</th><td>${esc(tr.duration_s)}</td></tr>` : ""}
+    </tbody></table>`;
+    $("epImages").innerHTML = (d.images||[]).slice(0, 24).map((p) =>
+      `<img src="/api/file?path=${encodeURIComponent(p)}" loading="lazy" alt="${esc(p)}" title="${esc(p)}">`).join("");
+    const sel = $("logSel");
+    sel.innerHTML = (d.logs||["<none>"]).map((p) => p === "<none>" ? `<option value="">no logs</option>` : `<option value="${esc(p)}">${esc(p.split("/").slice(-1)[0])}</option>`).join("");
+    if ((d.logs||[]).length) loadLog(d.logs[0]); else $("logBox").textContent = "—";
+  } catch (e) { box.textContent = "failed: " + e.message; }
+}
+
+async function loadLog(path) {
+  if (!path) { $("logBox").textContent = "—"; return; }
+  try {
+    const r = await fetch("/api/logtail?lines=400&path=" + encodeURIComponent(path));
+    $("logBox").textContent = await r.text();
+  } catch (e) { $("logBox").textContent = "failed: " + e.message; }
+}
+$("logSel").onchange = (ev) => loadLog(ev.target.value);
+
+/* ---- ledger ---- */
+async function refreshLedger() {
+  try {
+    const rows = await jget("/api/ledger");
+    if (!rows.length) { $("ledgerTable").innerHTML = `<p class="muted">ledger empty</p>`; return; }
+    const cols = Object.keys(rows[0]);
+    $("ledgerTable").innerHTML = `<table><thead><tr>${cols.map((c)=>`<th>${esc(c)}</th>`).join("")}</tr></thead><tbody>` +
+      rows.map((r) => `<tr>${cols.map((c)=>`<td>${esc(r[c])}</td>`).join("")}</tr>`).join("") + `</tbody></table>`;
+  } catch (e) { $("ledgerTable").innerHTML = e.message; }
+}
+
+/* ---- interactive operations ---- */
+async function opRefresh() {
+  try {
+    const s = await jget("/api/ops/status");
+    const el = $("opStatus"), stop = $("opStop");
+    if (s.kind) {
+      el.textContent = `${s.kind} · ${s.running ? "running" : "exited(" + s.returncode + ")"} · ${s.elapsed_s ?? "?"}s · ${s.run_dir}`;
+      stop.disabled = !s.running;
+      if (s.log_tail) $("opLog").textContent = s.log_tail.join("\n");
+      if (s.env_check_result && s.env_check_result.verdict)
+        $("opLog").textContent += `\n--- verdict: ${s.env_check_result.verdict} ---`;
+    } else {
+      el.textContent = "idle";
+      stop.disabled = true;
+    }
+    $("opEpisode").disabled = s.running;
+    $("opEnvCheck").disabled = s.running;
+  } catch (e) { $("opStatus").textContent = "status failed: " + e.message; }
+}
+
+async function opPost(url, body, confirmMsg) {
+  if (!confirm(confirmMsg)) return;
+  try {
+    const r = await fetch(url, { method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body || {}) });
+    if (!r.ok) { const d = await r.json().catch(() => ({})); alert("refused: " + (d.detail || r.status)); return; }
+    opRefresh();
+  } catch (e) { alert("failed: " + e.message); }
+}
+
+$("opEnvCheck").onclick = () => opPost("/api/ops/env_check?gpu=1", {},
+  "Run the real EGL reset/render/step verification on GPU 1? (GPU hours will be recorded)");
+$("opStop").onclick = () => opPost("/api/ops/stop", {}, "Stop the running operation?");
+
+async function loadInitOptions() {
+  try {
+    const ov = await jget("/api/overview");
+    const tc = ov.teacher_check;
+    // init options come from the pilot tasks file via episode validation; hardcode 45-49 per config
+    $("opInit").innerHTML = [45,46,47,48,49].map(i => `<option value="${i}">${i}</option>`).join("");
+    const gateOk = tc && tc.critical_ok;
+    $("opEpisode").title = gateOk ? "teacher validated; cost-gated" : "teacher check not passed yet";
+  } catch (e) { /* non-fatal */ }
+}
+$("opEpisode").onclick = () => {
+  const init = $("opInit").value;
+  opPost("/api/ops/teacher_episode", { task_id: "libero_spatial_task/0", init_id: +init, gpu: 1 },
+    `Run ONE paid teacher episode (libero_spatial_task/0, init ${init})?\nBudget is enforced server-side; expected cost ≪ 1 CNY.`);
+};
+
+/* ---- simulation view (episode frame player) ---- */
+const player = { frames: [], idx: 0, timer: null, playing: false };
+function showFrame() {
+  if (!player.frames.length) return;
+  player.idx = Math.max(0, Math.min(player.idx, player.frames.length - 1));
+  $("playerImg").src = "/api/file?path=" + encodeURIComponent(player.frames[player.idx]);
+  $("pSlider").value = player.idx;
+  $("pCount").textContent = `${player.idx + 1} / ${player.frames.length}`;
+  $("playerMeta").textContent = player.frames[player.idx];
+  const listing = player.frames.map((f, i) => (i === player.idx ? "▸ " : "  ") + f.split("/").pop()).join("\n");
+  $("playerList").textContent = listing;
+}
+function loadPlayer(frames) {
+  player.frames = frames.filter(f => !f.includes("rl_images")); // prefer rendered obs
+  if (!player.frames.length) player.frames = frames;
+  player.idx = 0; stopPlay();
+  $("pSlider").max = Math.max(0, player.frames.length - 1);
+  showFrame();
+}
+function stopPlay() { if (player.timer) clearInterval(player.timer); player.timer = null; player.playing = false; $("pPlay").textContent = "▶ auto"; }
+$("pPrev").onclick = () => { stopPlay(); player.idx--; showFrame(); };
+$("pNext").onclick = () => { stopPlay(); player.idx++; showFrame(); };
+$("pSlider").oninput = (e) => { stopPlay(); player.idx = +e.target.value; showFrame(); };
+$("pPlay").onclick = () => {
+  if (player.playing) { stopPlay(); return; }
+  player.playing = true; $("pPlay").textContent = "⏸ stop";
+  player.timer = setInterval(() => {
+    player.idx++;
+    if (player.idx >= player.frames.length) player.idx = 0;
+    showFrame();
+  }, 700);
+};
+document.addEventListener("keydown", (e) => {
+  if (e.target.tagName === "INPUT" || e.target.tagName === "SELECT") return;
+  if (e.key === "ArrowLeft") $("pPrev").click();
+  if (e.key === "ArrowRight") $("pNext").click();
+});
+
+/* hook the episode table to also load the player */
+const _origOpenEpisode = openEpisode;
+openEpisode = async function(path) {
+  await _origOpenEpisode(path);
+  try {
+    const d = await jget("/api/episode/detail?path=" + encodeURIComponent(path));
+    loadPlayer(d.images || []);
+  } catch (e) { /* detail already showed error */ }
+};
+
+opRefresh(); loadInitOptions();
+setInterval(opRefresh, 3000);
+refresh(); refreshLedger();
+setInterval(refresh, 10000);
+setInterval(refreshLedger, 30000);
+</script>
+</body>
+</html>

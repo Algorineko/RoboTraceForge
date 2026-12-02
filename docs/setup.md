@@ -15,6 +15,19 @@ The CPU script bypasses proxies for loopback traffic; shared shell proxy setting
 Ports 18290 and 18291 must be free. It runs fake rollout / fake train for 2 rounds × 6 groups,
 then the upstream test suite. CPU success is not a robot result.
 
+## Observation dashboard (local, read-only)
+
+```bash
+bash scripts/dashboard.sh          # http://127.0.0.1:18765
+```
+
+Single static page + small FastAPI over the repo's own evidence: budget (GPU·h and
+API CNY vs the authorized caps), live GPU memory, teacher status and probe results,
+episode list with simulator verdicts (CPU-mock runs are excluded so mock never reads
+as robot results), per-task success-rate chart, transcript/image/log viewer, and the
+runs ledger. It serves only files under the repository root and never mutates state;
+loopback-only by default.
+
 ## Real simulator: pending
 
 Read pinned `third_party/AgenticRoboRL/README.md`, its

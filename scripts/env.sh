@@ -15,6 +15,11 @@ if [ ! -f "$ENV_FILE" ]; then
     exit 1
 fi
 
+# This machine's shared shell session carries another project's LIBERO_* env
+# (LIBERO_CONFIG_PATH points at a directory we must not write). Unset them so
+# the pip-installed libero package uses ~/.libero like a fresh machine would.
+unset LIBERO_CONFIG_PATH LIBERO_HOME LIBERO_PYTHON
+
 # Strict reader: only KEY=VALUE lines, no shell expansion, no sourcing.
 while IFS= read -r line || [ -n "$line" ]; do
     case "$line" in
@@ -74,12 +79,13 @@ case "$MODE" in
         ;;
 esac
 
-# Summary: names only, never values.
-set -- QINIU_BASE_URL QINIU_API_KEY QINIU_MODEL RTF_ALLOW_PAID_API RTF_API_BUDGET_CNY \
-       HF_ENDPOINT CUDA_VISIBLE_DEVICES RPENT_DIR RPENT_ENV PLANNER_ENV TRAIN_ENV \
-       PI05_CHECKPOINT SAM3_CHECKPOINT
+# Summary: names only, never values. Use a plain variable — `set --` here would
+# clobber the positional parameters of any script that sources this file.
+_keys="QINIU_BASE_URL QINIU_API_KEY QINIU_MODEL RTF_ALLOW_PAID_API RTF_API_BUDGET_CNY \
+HF_ENDPOINT CUDA_VISIBLE_DEVICES RPENT_DIR RPENT_ENV PLANNER_ENV TRAIN_ENV \
+PI05_CHECKPOINT SAM3_CHECKPOINT"
 summary=""
-for k in "$@"; do
+for k in $_keys; do
     eval "_v=\${$k:+set}"
     [ -n "${_v:-}" ] && summary="$summary $k"
 done
