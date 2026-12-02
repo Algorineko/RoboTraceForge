@@ -1,0 +1,224 @@
+{
+  "records": [
+    {
+      "ts": "2026-12-02T07:11:51+00:00",
+      "model": "qwen/qwen3.8-flash-next",
+      "probe": "p1_text",
+      "http_status": 200,
+      "ok": true,
+      "prompt_tokens": 66,
+      "completion_tokens": 26,
+      "cost_cny": 0.000144,
+      "served_model": "qwen/qwen3.8-flash-next"
+    },
+    {
+      "ts": "2026-12-02T07:11:52+00:00",
+      "model": "qwen/qwen3.8-flash-next",
+      "probe": "p2_vision",
+      "http_status": 400,
+      "ok": false,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "cost_cny": 0.0,
+      "served_model": null
+    },
+    {
+      "ts": "2026-12-02T07:11:53+00:00",
+      "model": "qwen/qwen3.8-flash-next",
+      "probe": "p3_tool_calls",
+      "http_status": 200,
+      "ok": true,
+      "prompt_tokens": 344,
+      "completion_tokens": 88,
+      "cost_cny": 0.000608,
+      "served_model": "qwen/qwen3.8-flash-next"
+    },
+    {
+      "ts": "2026-12-02T07:11:54+00:00",
+      "model": "qwen/qwen3.8-flash-next",
+      "probe": "p4_top_k",
+      "http_status": 200,
+      "ok": true,
+      "prompt_tokens": 66,
+      "completion_tokens": 26,
+      "cost_cny": 0.000144,
+      "served_model": "qwen/qwen3.8-flash-next"
+    },
+    {
+      "ts": "2026-12-02T07:11:55+00:00",
+      "model": "qwen/qwen3.8-flash-next",
+      "probe": "p5_max_tokens",
+      "http_status": 200,
+      "ok": true,
+      "prompt_tokens": 66,
+      "completion_tokens": 26,
+      "cost_cny": 0.000144,
+      "served_model": "qwen/qwen3.8-flash-next"
+    },
+    {
+      "ts": "2026-12-02T07:11:55+00:00",
+      "model": "qwen/qwen3.8-flash-next",
+      "probe": "p6_temperature",
+      "http_status": 429,
+      "ok": false,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "cost_cny": 0.0,
+      "served_model": null
+    },
+    {
+      "ts": "2026-12-02T07:11:55+00:00",
+      "model": "qwen/qwen3.8-flash-next",
+      "probe": "p6_top_p",
+      "http_status": 429,
+      "ok": false,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "cost_cny": 0.0,
+      "served_model": null
+    },
+    {
+      "ts": "2026-12-02T07:11:55+00:00",
+      "model": "qwen/qwen3.8-flash-next",
+      "probe": "p6_presence_penalty",
+      "http_status": 429,
+      "ok": false,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "cost_cny": 0.0,
+      "served_model": null
+    },
+    {
+      "ts": "2026-12-02T07:11:55+00:00",
+      "model": "qwen/qwen3.8-flash-next",
+      "probe": "p6_seed",
+      "http_status": 429,
+      "ok": false,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "cost_cny": 0.0,
+      "served_model": null
+    },
+    {
+      "ts": "2026-12-02T07:11:55+00:00",
+      "model": "qwen/qwen3.8-flash-next",
+      "probe": "p7_reasoning_effort",
+      "http_status": 429,
+      "ok": false,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "cost_cny": 0.0,
+      "served_model": null
+    },
+    {
+      "ts": "2026-12-02T07:13:00+00:00",
+      "model": "qwen/qwen3.8-flash-next",
+      "probe": "p1_text",
+      "http_status": 200,
+      "ok": true,
+      "prompt_tokens": 66,
+      "completion_tokens": 28,
+      "cost_cny": 0.00015,
+      "served_model": "qwen/qwen3.8-flash-next"
+    },
+    {
+      "ts": "2026-12-02T07:13:04+00:00",
+      "model": "qwen/qwen3.8-flash-next",
+      "probe": "p2_vision",
+      "http_status": 200,
+      "ok": true,
+      "prompt_tokens": 136,
+      "completion_tokens": 59,
+      "cost_cny": 0.000313,
+      "served_model": "qwen/qwen3.8-flash-next"
+    },
+    {
+      "ts": "2026-12-02T07:13:09+00:00",
+      "model": "qwen/qwen3.8-flash-next",
+      "probe": "p3_tool_calls",
+      "http_status": 200,
+      "ok": true,
+      "prompt_tokens": 344,
+      "completion_tokens": 76,
+      "cost_cny": 0.000572,
+      "served_model": "qwen/qwen3.8-flash-next"
+    },
+    {
+      "ts": "2026-12-02T07:13:12+00:00",
+      "model": "qwen/qwen3.8-flash-next",
+      "probe": "p4_top_k",
+      "http_status": 200,
+      "ok": true,
+      "prompt_tokens": 66,
+      "completion_tokens": 26,
+      "cost_cny": 0.000144,
+      "served_model": "qwen/qwen3.8-flash-next"
+    },
+    {
+      "ts": "2026-12-02T07:13:16+00:00",
+      "model": "qwen/qwen3.8-flash-next",
+      "probe": "p5_max_tokens",
+      "http_status": 200,
+      "ok": true,
+      "prompt_tokens": 66,
+      "completion_tokens": 24,
+      "cost_cny": 0.000138,
+      "served_model": "qwen/qwen3.8-flash-next"
+    },
+    {
+      "ts": "2026-12-02T07:14:05+00:00",
+      "model": "qwen/qwen3.8-flash-next",
+      "probe": "p6_temperature",
+      "http_status": 200,
+      "ok": true,
+      "prompt_tokens": 66,
+      "completion_tokens": 26,
+      "cost_cny": 0.000144,
+      "served_model": "qwen/qwen3.8-flash-next"
+    },
+    {
+      "ts": "2026-12-02T07:14:09+00:00",
+      "model": "qwen/qwen3.8-flash-next",
+      "probe": "p6_top_p",
+      "http_status": 200,
+      "ok": true,
+      "prompt_tokens": 66,
+      "completion_tokens": 27,
+      "cost_cny": 0.000147,
+      "served_model": "qwen/qwen3.8-flash-next"
+    },
+    {
+      "ts": "2026-12-02T07:14:13+00:00",
+      "model": "qwen/qwen3.8-flash-next",
+      "probe": "p6_presence_penalty",
+      "http_status": 200,
+      "ok": true,
+      "prompt_tokens": 66,
+      "completion_tokens": 41,
+      "cost_cny": 0.000189,
+      "served_model": "qwen/qwen3.8-flash-next"
+    },
+    {
+      "ts": "2026-12-02T07:14:17+00:00",
+      "model": "qwen/qwen3.8-flash-next",
+      "probe": "p6_seed",
+      "http_status": 200,
+      "ok": true,
+      "prompt_tokens": 66,
+      "completion_tokens": 26,
+      "cost_cny": 0.000144,
+      "served_model": "qwen/qwen3.8-flash-next"
+    },
+    {
+      "ts": "2026-12-02T07:14:20+00:00",
+      "model": "qwen/qwen3.8-flash-next",
+      "probe": "p7_reasoning_effort",
+      "http_status": 200,
+      "ok": true,
+      "prompt_tokens": 54,
+      "completion_tokens": 20,
+      "cost_cny": 0.000114,
+      "served_model": "qwen/qwen3.8-flash-next"
+    }
+  ]
+}

@@ -1,0 +1,121 @@
+{
+  "ts": "2026-12-02T07:12:59+00:00",
+  "model": "qwen/qwen3.8-flash-next",
+  "base_url": "https://api.qnaigc.com/v1",
+  "probes": {
+    "p1_text": {
+      "probe": "p1_text",
+      "http_status": 200,
+      "served_model": "qwen/qwen3.8-flash-next",
+      "usage": {
+        "prompt_tokens": 66,
+        "completion_tokens": 28
+      },
+      "cost_cny": 0.00015,
+      "note": "text chat completion"
+    },
+    "p2_vision": {
+      "probe": "p2_vision",
+      "http_status": 200,
+      "served_model": "qwen/qwen3.8-flash-next",
+      "usage": {
+        "prompt_tokens": 136,
+        "completion_tokens": 59
+      },
+      "cost_cny": 0.000313,
+      "note": "image_url data URI accepted"
+    },
+    "p3_tool_calls": {
+      "probe": "p3_tool_calls",
+      "http_status": 200,
+      "served_model": "qwen/qwen3.8-flash-next",
+      "usage": {
+        "prompt_tokens": 344,
+        "completion_tokens": 76
+      },
+      "cost_cny": 0.000572,
+      "tool_calls_native": true,
+      "finish_reason": "tool_calls",
+      "note": "native tool_calls present"
+    },
+    "p4_top_k": {
+      "probe": "p4_top_k",
+      "http_status": 200,
+      "served_model": "qwen/qwen3.8-flash-next",
+      "usage": {
+        "prompt_tokens": 66,
+        "completion_tokens": 26
+      },
+      "cost_cny": 0.000144,
+      "note": "body top_k accepted"
+    },
+    "p5_max_tokens": {
+      "probe": "p5_max_tokens",
+      "http_status": 200,
+      "served_model": "qwen/qwen3.8-flash-next",
+      "usage": {
+        "prompt_tokens": 66,
+        "completion_tokens": 24
+      },
+      "cost_cny": 0.000138,
+      "note": "max_tokens=32768 accepted"
+    },
+    "p6_temperature": {
+      "probe": "p6_temperature",
+      "http_status": 200,
+      "served_model": "qwen/qwen3.8-flash-next",
+      "usage": {
+        "prompt_tokens": 66,
+        "completion_tokens": 26
+      },
+      "cost_cny": 0.000144,
+      "note": "temperature=1.0 accepted"
+    },
+    "p6_top_p": {
+      "probe": "p6_top_p",
+      "http_status": 200,
+      "served_model": "qwen/qwen3.8-flash-next",
+      "usage": {
+        "prompt_tokens": 66,
+        "completion_tokens": 27
+      },
+      "cost_cny": 0.000147,
+      "note": "top_p=0.95 accepted"
+    },
+    "p6_presence_penalty": {
+      "probe": "p6_presence_penalty",
+      "http_status": 200,
+      "served_model": "qwen/qwen3.8-flash-next",
+      "usage": {
+        "prompt_tokens": 66,
+        "completion_tokens": 41
+      },
+      "cost_cny": 0.000189,
+      "note": "presence_penalty=1.5 accepted"
+    },
+    "p6_seed": {
+      "probe": "p6_seed",
+      "http_status": 200,
+      "served_model": "qwen/qwen3.8-flash-next",
+      "usage": {
+        "prompt_tokens": 66,
+        "completion_tokens": 26
+      },
+      "cost_cny": 0.000144,
+      "note": "seed=3407 accepted"
+    },
+    "p7_reasoning_effort": {
+      "probe": "p7_reasoning_effort",
+      "http_status": 200,
+      "served_model": "qwen/qwen3.8-flash-next",
+      "usage": {
+        "prompt_tokens": 54,
+        "completion_tokens": 20
+      },
+      "cost_cny": 0.000114,
+      "note": "reasoning_effort=low accepted"
+    }
+  },
+  "spend_cny_total": 0.0031,
+  "critical_ok": true
+}

@@ -24,7 +24,7 @@ rpent:
     - name: rpent_f70d720_concurrency_fix.patch
       sha256: 5b81f9e8acb5ce18ec76513eb97dbb35269499be1cba70aa1c909cd8b614a97e
 models:
-  teacher_revision: unverified_provider_alias
+  teacher_revision: qwen/qwen3.8-flash-next (qiniu alias; inference_validated 2026-12-02, served id echoes the alias)
   student: Qwen/Qwen3.5-9B
   student_revision: not_downloaded
   pi05_revision: not_downloaded
@@ -34,4 +34,4 @@ budget:
   gpu_hours_limit: 50
   gpu_hours_used: 0
   gpu_hours_reserved: 0
-  api_cny_authorized: 0
+  api_cny_authorized: 50
