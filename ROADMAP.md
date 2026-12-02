@@ -75,7 +75,7 @@ GPU·h = 每个作业实际占用的 GPU 数 × 墙钟小时，包括等待模�
 ```bash
 # 在 AgenticRoboRL checkout 内运行（不是本项目未来 CLI）
 python rl/local_ctl.py train --config harnesses/minimal/harness.yaml \
-  --run-dir /tmp/rtf_minimal --weights w0 --rounds 2 --groups 6
+  --run-dir runs/rtf_minimal --weights w0 --rounds 2 --groups 6
 python -m pytest -q tests
 ```
 

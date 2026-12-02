@@ -1,0 +1,44 @@
+{
+  "kind": "cpu_mock_only",
+  "run_id": "cpu-20261202T062147Z-1294549",
+  "rounds": [
+    {
+      "policy_version": "v000",
+      "episodes": 36,
+      "valid_outcomes": {
+        "failed": 7,
+        "solved": 29
+      },
+      "groups_used": {
+        "trained": 3,
+        "zero_advantage": 3
+      },
+      "samples": 62
+    },
+    {
+      "policy_version": "v001",
+      "episodes": 36,
+      "valid_outcomes": {
+        "failed": 12,
+        "solved": 24
+      },
+      "groups_used": {
+        "trained": 6
+      },
+      "samples": 108
+    }
+  ],
+  "latest_fake_weights": "v002",
+  "real_robot_episodes": 0,
+  "gpu_hours": 0,
+  "api_cost_cny": 0,
+  "config_sha256": "a784c18cb1d9e85e73d131aa4a55784d736a279f9d7ed9ad44640283b9a8b81d",
+  "upstream_pytest": {
+    "passed": 235,
+    "seconds": 85.51
+  },
+  "project_pytest": {
+    "passed": 1
+  },
+  "source_git_sha": "b3e6f14b46f6bef26f55f5db128e7b0f8850bc9f"
+}

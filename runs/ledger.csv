@@ -1,1 +1,4 @@
 run_id,phase,git_sha,config_hash,model_revision,task_split,seed,job_id,gpus,wall_hours,gpu_hours,api_cost,episodes,successes,infra_failures,artifact_path,status
+cpu-20261202T061954Z-1291376,P0_CPU_MOCK,b3e6f14b46f6bef26f55f5db128e7b0f8850bc9f,a784c18cb1d9e85e73d131aa4a55784d736a279f9d7ed9ad44640283b9a8b81d,fake_w0,synthetic,0,,0,0.012851,0,0,0,0,1,runs/cpu-20261202T061954Z-1291376,ABORTED_INFRA
+cpu-20261202T062040Z-1292392,P0_CPU_MOCK,b3e6f14b46f6bef26f55f5db128e7b0f8850bc9f,a784c18cb1d9e85e73d131aa4a55784d736a279f9d7ed9ad44640283b9a8b81d,fake_w0,synthetic,0,,0,0.000601,0,0,0,0,1,runs/cpu-20261202T062040Z-1292392,ABORTED_INFRA
+cpu-20261202T062147Z-1294549,P0_CPU_MOCK,b3e6f14b46f6bef26f55f5db128e7b0f8850bc9f,a784c18cb1d9e85e73d131aa4a55784d736a279f9d7ed9ad44640283b9a8b81d,fake_w0_to_v002,synthetic,0,,0,0.025665,0,0,72,53,0,runs/cpu-20261202T062147Z-1294549,PASS_MOCK_ONLY
