@@ -1,0 +1,7 @@
+RoboTraceForge original integration code is licensed under Apache-2.0.
+
+Third-party sources are separate pinned git submodules and retain their own licenses:
+- AgenticRoboRL: https://github.com/xinxinliu-ai/AgenticRoboRL (Apache-2.0; see its LICENSE / NOTICE).
+- RPent: https://github.com/RLinf/RPent (see pinned checkout LICENSE and dependency notices).
+Model weights, datasets, simulator assets and API-generated outputs have independent terms.
+No rights to those artifacts are granted by this repository's code license.

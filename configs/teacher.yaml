@@ -1,0 +1,11 @@
+provider: qiniu
+base_url: https://api.qnaigc.com/v1
+api_key_env: QINIU_API_KEY
+model: qwen/qwen3.8-flash-next
+status: candidate_not_inference_validated
+paid_inference_enabled: false
+api_budget_cny: 0
+training_use_permission: unverified
+# No silent fallback: model differences must retain separate lineage.
+requested_model: Qwen/Qwen3.8-27B
+requested_model_in_public_catalog: false

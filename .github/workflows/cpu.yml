@@ -1,0 +1,16 @@
+name: CPU checks
+on: [push, pull_request]
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+      - run: bash scripts/setup.sh
+      - run: .venv/bin/python -m pytest -q
+      - run: bash scripts/smoke.sh --mode cpu
+      - run: .venv/bin/python scripts/check_public.py

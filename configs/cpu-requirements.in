@@ -1,0 +1,7 @@
+# Upstream README CPU smoke dependencies only; no GPU stack.
+pyyaml
+fastapi
+uvicorn
+httpx
+requests
+pytest

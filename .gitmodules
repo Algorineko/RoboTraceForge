@@ -1,0 +1,6 @@
+[submodule "third_party/AgenticRoboRL"]
+	path = third_party/AgenticRoboRL
+	url = https://github.com/xinxinliu-ai/AgenticRoboRL.git
+[submodule "third_party/RPent"]
+	path = third_party/RPent
+	url = https://github.com/RLinf/RPent.git
